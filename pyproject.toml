@@ -1,0 +1,27 @@
+[project]
+name = "logview"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Nicolás Vera Castillo", email = "nicolas.vera@uc.cl" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "loguru>=0.7.3",
+    "pyside6>=6.11.1",
+]
+
+[project.scripts]
+logview = "logview.viewer:_run_standalone_application"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-qt>=4.5.0",
+    "ruff>=0.16.1",
+]
