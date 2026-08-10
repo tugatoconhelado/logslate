@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import logging
+import random
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, QTimer, Signal, SignalInstance
+
+SAMPLE_EVENTS = [
+    (
+        "INFO",
+        "Database pool initialized successfully (max_connections=50)",
+    ),
+    (
+        "INFO",
+        "HTTP GET /api/v1/metrics - 200 OK - 14.2ms",
+    ),
+    (
+        "DEBUG",
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
+    ),
+    (
+        "WARNING",
+        "High memory consumption detected on worker node (84.3% utilized)",
+    ),
+    (
+        "ERROR",
+        "Failed to communicate with redis cluster: Connection refused (endpoint=127.0.0.1:6379)",
+    ),
+    (
+        "INFO",
+        "User authentication successful (user_id=10492, role=admin)",
+    ),
+    (
+        "DEBUG",
+        "Cache miss for key 'cache:users:list:active'; repopulating from DB",
+    ),
+    (
+        "WARNING",
+        "Slow API response: /api/v1/reports took 1420ms (threshold=1000ms)",
+    ),
+    (
+        "CRITICAL",
+        "FATAL: Database replication lag exceeded critical threshold (delta=45s)!",
+    ),
+    (
+        "ERROR",
+        (
+            "Unhandled exception in celery task 'email.send_notification':\n"
+            "Traceback (most recent call last):\n"
+            "  File 'tasks/email.py', line 45, in send_notification\n"
+            "    smtp_client.sendmail(sender, recipients, body)\n"
+            "TimeoutError: Connection timed out to smtp.service.local"
+        ),
+    ),
+]
+
+
+class _LogSimulationWorker(QObject):
+    """
+    Simulation worker generating mock production logs for the standalone demo app.
+    """
+
+    log_signal = Signal(object)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        """
+        Initialize the simulation worker.
+
+        Parameters
+        ----------
+        parent : QObject | None, optional
+            Parent QObject, by default None.
+        """
+        super().__init__(parent)
+        self._timer: QTimer | None = None
+        self._counter: int = 0
+
+        self.qt_handler = QtLogHandler(self.log_signal)
+
+        self.logger = logging.getLogger(__name__)
+        self.logger.setLevel(logging.DEBUG)
+
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(logging.INFO)
+
+        log_format = logging.Formatter("%(name)s - %(levelname)s - %(message)s")
+        console_handler.setFormatter(log_format)
+        self.qt_handler.setFormatter(log_format)
+        self.logger.addHandler(console_handler)
+        self.logger.addHandler(self.qt_handler)
+        self.logger.info("This shows on console, but isn't written to errors.log.")
+        self.logger.error(
+            "This output fires on BOTH the console and gets saved to file."
+        )
+
+    def start_simulation(self, interval_ms: int = 400) -> None:
+        """
+        Start generating simulation log events on a timer.
+
+        Parameters
+        ----------
+        interval_ms : int, default=400
+            Interval in milliseconds between generated logs.
+        """
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._get_random_log)
+        self._timer.start(interval_ms)
+
+    def stop_simulation(self) -> None:
+        """Stop the simulation timer."""
+        if self._timer:
+            self._timer.stop()
+
+    def _get_random_log(self) -> None:
+        """Generate a random log record dict for simulation purposes."""
+        self._counter += 1
+        level, msg = random.choice(SAMPLE_EVENTS)
+        self.logger.log(getattr(logging, level), msg)
+
+
+class QtLogHandler(logging.Handler):
+    def __init__(self, signal: SignalInstance | Callable[[Any], None]) -> None:
+        super().__init__()
+        self.signal = signal
+
+    def emit(self, record):
+        try:
+            if hasattr(self.signal, "emit") and callable(getattr(self.signal, "emit")):
+                getattr(self.signal, "emit")(record)
+
+            elif callable(self.signal):
+                self.signal(record)  # type: ignore
+
+        except:
+            self.handleError(record)

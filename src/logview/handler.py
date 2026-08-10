@@ -18,7 +18,7 @@ from PySide6.QtCore import SignalInstance
 class QtLoguruSink:
     """
     Custom sink for the `loguru` library that routes logs into the Qt Event loop.
-    
+
     Usage:
         from loguru import logger
         logger.add(QtLoguruSink(viewer.log_received))
@@ -54,7 +54,9 @@ class QtLoguruSink:
                 "message": rec["message"],
                 "origin": rec["name"],
             }
-            if hasattr(self._target, "emit") and callable(getattr(self._target, "emit")):
+            if hasattr(self._target, "emit") and callable(
+                getattr(self._target, "emit")
+            ):
                 getattr(self._target, "emit")(data)  # type: ignore
             elif callable(self._target):
                 self._target(data)  # type: ignore
@@ -109,7 +111,9 @@ class QtLogHandler(logging.Handler):
         try:
             # If target is a Qt Signal, it will have an 'emit' method.
             # We duck-type here to support either a Signal or a raw callable.
-            if hasattr(self._target, "emit") and callable(getattr(self._target, "emit")):
+            if hasattr(self._target, "emit") and callable(
+                getattr(self._target, "emit")
+            ):
                 getattr(self._target, "emit")(record)  # type: ignore
             elif callable(self._target):
                 self._target(record)  # type: ignore

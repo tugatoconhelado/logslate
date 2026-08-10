@@ -214,16 +214,15 @@ class LogEntry:
                 or ""
             )
             origin = str(
-                obj.get("origin")
-                or obj.get("logger")
-                or obj.get("name")
-                or ""
+                obj.get("origin") or obj.get("logger") or obj.get("name") or ""
             )
             return cls(timestamp=ts, level=level, message=msg, origin=origin, raw=obj)
 
         # Fallback for raw string or other objects
         ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        return cls(timestamp=ts, level=LogSeverity.INFO, message=str(obj), origin="", raw=obj)
+        return cls(
+            timestamp=ts, level=LogSeverity.INFO, message=str(obj), origin="", raw=obj
+        )
 
 
 class LogTableModel(QStandardItemModel):

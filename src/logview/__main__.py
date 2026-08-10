@@ -7,16 +7,27 @@ Usage:
 
 from __future__ import annotations
 
-import sys
 
-try:
-    from .viewer import _run_standalone_application
-except ImportError:
+def run_app():
+    """
+    Run the standalone Log Viewer application.
+    """
     import sys
-    from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from logview.viewer import _run_standalone_application
+    from PySide6.QtWidgets import QApplication
+
+    from .widget import LogViewerWidget
+    from .worker import _LogSimulationWorker
+
+    app = QApplication(sys.argv)
+    viewer = LogViewerWidget()
+    viewer.resize(1200, 800)
+    worker = _LogSimulationWorker()
+    worker.start_simulation()
+    worker.log_signal.connect(viewer.handle_log)
+    viewer.show()
+    sys.exit(app.exec())
+
 
 if __name__ == "__main__":
-    sys.exit(_run_standalone_application())
+    run_app()
