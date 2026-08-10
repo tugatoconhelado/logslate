@@ -8,14 +8,23 @@ to act as a standalone application.
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QModelIndex, Qt, Slot
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import (
+    QAction,
+    QClipboard,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSplitter,
     QTableView,
@@ -147,6 +156,9 @@ class LogViewerWidget(QWidget):
         self.autoscroll_check.toggled.connect(self.set_auto_scroll)
         self.filter_edit.textChanged.connect(self.filter_text)
         self.level_tree.clicked.connect(self._handle_sidebar_click)
+        self.log_table.customContextMenuRequested.connect(
+            self._create_context_menu
+        )
 
     # =========================================================================
     # Incoming Logs
@@ -213,6 +225,76 @@ class LogViewerWidget(QWidget):
     # =========================================================================
     # Copy logs
     # =========================================================================
+
+    def _create_context_menu(self, pos: Any) -> None:
+        """
+        Displat context menu on right-click in the log table view.
+
+        Parameters
+        ----------
+        pos: Any
+            Mouseposition in the viewport
+        """
+        menu = QMenu(self)
+
+        copy_msg_action = QAction("Copy Message (s)", self)
+        copy_msg_action.triggered.connect(self._copy_selected_messages)
+        menu.addAction(copy_msg_action)
+
+        copy_row_action = QAction("Copy full row (s)", self)
+        copy_row_action.triggered.connect(self._copy_selected_rows)
+        menu.addAction(copy_row_action)
+
+        menu.addSeparator()
+
+        select_all_action = QAction("Select All", self)
+        select_all_action.triggered.connect(self.log_table.selectAll)
+        menu.addAction(select_all_action)
+
+        menu.exec(self.log_table.viewport().mapToGlobal(pos))
+
+    def _copy_selected_messages(self) -> None:
+        """Copy selected message text cells to the clipboard."""
+        selection = self.log_table.selectionModel().selectedRows(
+            LogTableModel.COL_MSG
+        )
+        if not selection:
+            return
+
+        lines: list[str] = []
+        for index in selection:
+            text = str(
+                self.filter_model.data(index, Qt.ItemDataRole.DisplayRole) or ""
+            )
+            lines.append(text)
+
+        clipboard: QClipboard = QGuiApplication.clipboard()
+        clipboard.setText("\n".join(lines))
+
+    def _copy_selected_rows(self) -> None:
+        """Copy selected rows to clipboard."""
+        selection = self.log_table.selectionModel().selectedRows(
+            LogTableModel.COL_TS
+        )
+        if not selection:
+            return
+
+        lines: list[str] = []
+        for index in selection:
+            row_data: list[str] = []
+            for col in range(self.filter_model.columnCount()):
+                cell_index = self.filter_model.index(index.row(), col)
+                text = str(
+                    self.filter_model.data(
+                        cell_index, Qt.ItemDataRole.DisplayRole
+                    )
+                    or ""
+                )
+                row_data.append(text)
+            lines.append("\t".join(row_data))
+
+        clipboard: QClipboard = QGuiApplication.clipboard()
+        clipboard.setText("\n".join(lines))
 
 
 if __name__ == "__main__":

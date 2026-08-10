@@ -2,8 +2,7 @@ import dataclasses
 import datetime
 import enum
 import logging
-from re import A
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar
 
 from PySide6.QtCore import (
     QModelIndex,
@@ -13,7 +12,6 @@ from PySide6.QtCore import (
     Qt,
 )
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
-from pytest import Class
 
 
 @dataclasses.dataclass
@@ -37,7 +35,9 @@ class LogEntry:
             origin = obj.name
             msg = obj.getMessage()
 
-            return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=obj)
+            return cls(
+                timestamp=ts, level=level, origin=origin, message=msg, raw=obj
+            )
 
         elif isinstance(obj, dict):
             ts = obj.get("timestamp", "")
@@ -45,10 +45,14 @@ class LogEntry:
             origin = obj.get("origin", "")
             msg = obj.get("message", "")
 
-            return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=obj)
+            return cls(
+                timestamp=ts, level=level, origin=origin, message=msg, raw=obj
+            )
 
         else:
-            raise TypeError(f"Cannot create LogEntry from object of type {type(obj)}")
+            raise TypeError(
+                f"Cannot create LogEntry from object of type {type(obj)}"
+            )
 
 
 class LogColors(enum.Enum):
@@ -166,12 +170,16 @@ class LogMetricsModel(QStandardItemModel):
             if lvl != "TOTAL":
                 fg_color = LogColors[lvl].value
                 lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-                count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+                count_item.setData(
+                    fg_color, role=Qt.ItemDataRole.ForegroundRole
+                )
             else:
                 total_font = QFont()
                 total_font.setBold(True)
                 lvl_item.setData(lvl, role=Qt.ItemDataRole.FontRole)
-                count_item.setData(self._counts[lvl], role=Qt.ItemDataRole.FontRole)
+                count_item.setData(
+                    self._counts[lvl], role=Qt.ItemDataRole.FontRole
+                )
 
             lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
             count_item.setData(self._counts[lvl], role=Qt.ItemDataRole.UserRole)
@@ -284,10 +292,12 @@ class LogFilterModel(QSortFilterProxyModel):
         self.invalidate()
 
     def filterAcceptsRow(
-        self, source_row: int, source_parent: QModelIndex | QPersistentModelIndex
+        self,
+        source_row: int,
+        source_parent: QModelIndex | QPersistentModelIndex,
     ) -> bool:
         """
-        Override Qt's proxy filter method to evaluate severity and regex across columns.
+        Override Qt's proxy filter method to evaluate level and regex across columns.
 
         Parameters
         ----------
@@ -306,8 +316,12 @@ class LogFilterModel(QSortFilterProxyModel):
             return True
 
         if self._level_filter:
-            level_index = model.index(source_row, LogTableModel.COL_LVL, source_parent)
-            level = str(model.data(level_index, Qt.ItemDataRole.DisplayRole) or "")
+            level_index: QModelIndex = model.index(
+                source_row, LogTableModel.COL_LVL, source_parent
+            )
+            level = str(
+                model.data(level_index, Qt.ItemDataRole.DisplayRole) or ""
+            )
             if level != self._level_filter:
                 return False
 
