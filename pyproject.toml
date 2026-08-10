@@ -25,3 +25,35 @@ dev = [
     "pytest-qt>=4.5.0",
     "ruff>=0.16.1",
 ]
+
+[tool.ty.src]
+respect-ignore-files= false
+
+[tool.ty.rules]
+invalid-assignment = "error"
+invalid-argument-type = "error"
+unresolved-import = "error"
+unused-ignore-comment = "warn"
+
+[tool.ruff]
+line-length = 80
+extend-exclude = [
+    "**/ui_**.py", "**/qt_imports.py"
+]
+
+[tool.ruff.format]
+quote-style = "preserve"
+indent-style = "space"
+
+[tool.ruff.lint]
+extend-select = [
+  # "E",  # pycodestyle
+  "W",
+  # "F",  # pyflakes
+  # "UP",  # pyupgrade
+  # "D",   # pydocstyle
+  # "ANN"
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"

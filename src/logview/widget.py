@@ -9,7 +9,7 @@ to act as a standalone application.
 from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, Qt, Slot
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -58,7 +58,8 @@ class LogViewerWidget(QWidget):
             "Type to filter log entries (supports regex)"
         )
         self.filter_edit.setToolTip(
-            "Type plain text or a regular expression to filter rows in real time."
+            "Type plain text or a regular expression"
+            " to filter rows in real time."
         )
         self.filter_edit.setClearButtonEnabled(True)
 
@@ -79,10 +80,16 @@ class LogViewerWidget(QWidget):
         self.log_table = QTableView(self)
         self.log_table.setModel(self.filter_model)
         self.log_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
-        self.log_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        self.log_table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
+        self.log_table.setSelectionBehavior(
+            QTableView.SelectionBehavior.SelectRows
+        )
+        self.log_table.setSelectionMode(
+            QTableView.SelectionMode.ExtendedSelection
+        )
         self.log_table.setWordWrap(False)
-        self.log_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.log_table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
         self.log_table.verticalHeader().setVisible(False)
         self.log_table.horizontalHeader().setHighlightSections(False)
 
@@ -92,23 +99,32 @@ class LogViewerWidget(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
 
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font: QFont = QFontDatabase.systemFont(
+            QFontDatabase.SystemFont.FixedFont
+        )
         font.setPointSize(10)
         self.log_table.setFont(font)
 
         self.level_tree = QTreeView(self)
         self.level_tree.setModel(self.metrics_model)
         self.level_tree.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
-        self.level_tree.setSelectionBehavior(QTreeView.SelectionBehavior.SelectRows)
-        self.level_tree.setSelectionMode(QTreeView.SelectionMode.SingleSelection)
+        self.level_tree.setSelectionBehavior(
+            QTreeView.SelectionBehavior.SelectRows
+        )
+        self.level_tree.setSelectionMode(
+            QTreeView.SelectionMode.SingleSelection
+        )
         self.level_tree.setRootIsDecorated(False)
         self.level_tree.setToolTip(
-            "Select a log level to filter the log entries displayed in the table."
+            "Select a log level to filter the "
+            "log entries displayed in the table."
         )
         self.level_tree.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
-        self.level_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.level_tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
 
         self.splitter.addWidget(self.level_tree)
         self.splitter.addWidget(self.log_table)
@@ -193,6 +209,10 @@ class LogViewerWidget(QWidget):
         level = self.metrics_model.get_level_from_index(index)
         if level:
             self.filter_level(level)
+
+    # =========================================================================
+    # Copy logs
+    # =========================================================================
 
 
 if __name__ == "__main__":
