@@ -19,6 +19,8 @@ def run_app():
     from .widget import LogViewerWidget
     from .worker import _LogSimulationWorker
 
+    print("running from .widget")
+
     app = QApplication(sys.argv)
     viewer = LogViewerWidget()
     viewer.resize(1200, 800)
