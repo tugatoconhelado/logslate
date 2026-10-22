@@ -16,6 +16,21 @@ from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 
 @dataclasses.dataclass
 class LogEntry:
+    """
+    Standardized immutable representation of a log record.
+
+    Attributes
+    ----------
+    timestamp : str
+        String timestamp of the log event.
+    level : str
+        Normalized severity level string.
+    message : str
+        Log message content.
+    raw : Any, optional
+        Reference to original source object (e.g., logging.LogRecord or dict).
+    """
+
     timestamp: str
     level: str
     origin: str

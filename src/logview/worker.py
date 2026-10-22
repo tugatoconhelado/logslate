@@ -6,7 +6,8 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal, SignalInstance
 
-SAMPLE_EVENTS = [
+# Example log pool
+SAMPLE_EVENTS: list[tuple[str, str]] = [
     (
         "INFO",
         "Database pool initialized successfully (max_connections=50)",
@@ -89,7 +90,9 @@ class _LogSimulationWorker(QObject):
         self.qt_handler.setFormatter(log_format)
         self.logger.addHandler(console_handler)
         self.logger.addHandler(self.qt_handler)
-        self.logger.info("This shows on console, but isn't written to errors.log.")
+        self.logger.info(
+            "This shows on console, but isn't written to errors.log."
+        )
         self.logger.error(
             "This output fires on BOTH the console and gets saved to file."
         )
@@ -126,7 +129,9 @@ class QtLogHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            if hasattr(self.signal, "emit") and callable(getattr(self.signal, "emit")):
+            if hasattr(self.signal, "emit") and callable(
+                getattr(self.signal, "emit")
+            ):
                 getattr(self.signal, "emit")(record)
 
             elif callable(self.signal):

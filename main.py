@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-main.py - Root convenience entry point to run LogViewerWidget as a standalone desktop application.
+Entry point to run LogViewerWidget as a standalone desktop application.
 
 Usage:
     python main.py
