@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal, SignalInstance
 
+from .handler import QtLogHandler
+
 # Example log pool
 SAMPLE_EVENTS: list[tuple[str, str]] = [
     (
@@ -120,22 +122,3 @@ class _LogSimulationWorker(QObject):
         self._counter += 1
         level, msg = random.choice(SAMPLE_EVENTS)
         self.logger.log(getattr(logging, level), msg)
-
-
-class QtLogHandler(logging.Handler):
-    def __init__(self, signal: SignalInstance | Callable[[Any], None]) -> None:
-        super().__init__()
-        self.signal = signal
-
-    def emit(self, record):
-        try:
-            if hasattr(self.signal, "emit") and callable(
-                getattr(self.signal, "emit")
-            ):
-                getattr(self.signal, "emit")(record)
-
-            elif callable(self.signal):
-                self.signal(record)  # type: ignore
-
-        except:
-            self.handleError(record)

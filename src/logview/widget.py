@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QModelIndex, Qt, Slot
+from PySide6.QtCore import QModelIndex, Qt, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QClipboard,
@@ -39,29 +39,39 @@ __all__ = ["LogViewerWidget"]
 
 
 class LogViewerWidget(QWidget):
+    log_received = Signal(object)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
+        self._auto_scroll: bool = True
         self.table_model = LogTableModel(self)
         self.metrics_model = LogMetricsModel(self)
         self.filter_model = LogFilterModel(self)
         self.filter_model.setSourceModel(self.table_model)
-        self._auto_scroll: bool = True
 
         self.init_ui()
         self.setup_connections()
 
     def init_ui(self):
-        """Initialized ui elements of the widget."""
+        """Initialize UI elements of the widget."""
 
         self.setWindowTitle("Log Viewer Widget")
 
         self.main_layout = QVBoxLayout()
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(6)
+
+        # -- Top bar --
         self.top_bar_layout = QHBoxLayout()
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.top_bar_layout.setContentsMargins(0, 0, 0, 0)
+        self.top_bar_layout.setSpacing(8)
 
+        # Filter label
         self.filter_lbl = QLabel("Filter:")
+        self.top_bar_layout.addWidget(self.filter_lbl)
 
+        # Search text/regex filter
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setPlaceholderText(
             "Type to filter log entries (supports regex)"
@@ -71,21 +81,48 @@ class LogViewerWidget(QWidget):
             " to filter rows in real time."
         )
         self.filter_edit.setClearButtonEnabled(True)
+        self.top_bar_layout.addWidget(self.filter_edit)
 
+        # Clear button
         self.clear_btn = QPushButton("Clear", self)
         self.clear_btn.setToolTip("Clear all log entries from the table.")
+        self.top_bar_layout.addWidget(self.clear_btn)
 
+        # Auto-scroll checkbox
         self.autoscroll_check = QCheckBox("Auto-scroll", self)
         self.autoscroll_check.setChecked(True)
         self.autoscroll_check.setToolTip(
             "Automatically scroll to show the latest log entry."
         )
-
-        self.top_bar_layout.addWidget(self.filter_lbl)
-        self.top_bar_layout.addWidget(self.filter_edit)
-        self.top_bar_layout.addWidget(self.clear_btn)
         self.top_bar_layout.addWidget(self.autoscroll_check)
 
+        # -- Central Workspace --
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+
+        # Left sidebar: Metrics tree
+        self.level_tree = QTreeView(self)
+        self.level_tree.setModel(self.metrics_model)
+        self.level_tree.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
+        self.level_tree.setSelectionBehavior(
+            QTreeView.SelectionBehavior.SelectRows
+        )
+        self.level_tree.setSelectionMode(
+            QTreeView.SelectionMode.SingleSelection
+        )
+        self.level_tree.setRootIsDecorated(False)
+        self.level_tree.setToolTip(
+            "Select a log level to filter the "
+            "log entries displayed in the table."
+        )
+        self.level_tree.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.level_tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.splitter.addWidget(self.level_tree)
+
+        # Central log table
         self.log_table = QTableView(self)
         self.log_table.setModel(self.filter_model)
         self.log_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
@@ -114,32 +151,12 @@ class LogViewerWidget(QWidget):
         font.setPointSize(10)
         self.log_table.setFont(font)
 
-        self.level_tree = QTreeView(self)
-        self.level_tree.setModel(self.metrics_model)
-        self.level_tree.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
-        self.level_tree.setSelectionBehavior(
-            QTreeView.SelectionBehavior.SelectRows
-        )
-        self.level_tree.setSelectionMode(
-            QTreeView.SelectionMode.SingleSelection
-        )
-        self.level_tree.setRootIsDecorated(False)
-        self.level_tree.setToolTip(
-            "Select a log level to filter the "
-            "log entries displayed in the table."
-        )
-        self.level_tree.header().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.level_tree.header().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
-        )
-
-        self.splitter.addWidget(self.level_tree)
         self.splitter.addWidget(self.log_table)
         self.splitter.setSizes([220, 880])
 
+        # -- Bottom status bar area --
         self.status_layout = QHBoxLayout()
+        self.status_layout.setContentsMargins(6, 2, 6, 4)
         self.status_lbl = QLabel("Showing 0 logs", self)
         self.filter_status_lbl = QLabel("Level Filter: All", self)
 
@@ -177,7 +194,12 @@ class LogViewerWidget(QWidget):
         """Update the status label with the current number of logs."""
         total = self.table_model.rowCount()
         filtered = self.filter_model.rowCount()
-        self.status_lbl.setText(f"Showing {filtered}/{total} logs")
+        if total == 0:
+            self.status_lbl.setText("No logs loaded")
+        elif total == filtered:
+            self.status_lbl.setText(f"Showing all {total:,} logs")
+        else:
+            self.status_lbl.setText(f"Showing {filtered:,} of {total:,} logs")
 
     # =========================================================================
     # Clear, scroll
@@ -295,6 +317,20 @@ class LogViewerWidget(QWidget):
 
         clipboard: QClipboard = QGuiApplication.clipboard()
         clipboard.setText("\n".join(lines))
+
+    def get_metrics_summary(self) -> dict[str, int]:
+        """
+        Return a dictionary copy of the current metrics counts.
+
+        Returns
+        -------
+        dict[str, int]
+            Dictionary mapping severity name to integer count.
+        """
+        summary = {}
+        for sev in LogMetricsModel.LEVELS:
+            summary[sev] = self.metrics_model.get_count(sev)
+        return summary
 
 
 if __name__ == "__main__":

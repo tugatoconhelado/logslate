@@ -89,7 +89,9 @@ class QtLogHandler(logging.Handler):
         # Specify our internal formatter to ensure we have uncorrupted timestamps
         # and standard string casting.
         self.setFormatter(
-            logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+            logging.Formatter(
+                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+            )
         )
 
     def emit(self, record: logging.LogRecord) -> None:

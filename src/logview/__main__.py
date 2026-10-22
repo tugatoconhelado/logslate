@@ -22,6 +22,7 @@ def run_app():
     print("running from .widget")
 
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     viewer = LogViewerWidget()
     viewer.resize(1200, 800)
     worker = _LogSimulationWorker()

@@ -14,7 +14,7 @@ from pathlib import Path
 # Ensure 'src' is on sys.path so 'import logview' works without package installation
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from logview.viewer import _run_standalone_application
+from logview.__main__ import run_app
 
 if __name__ == "__main__":
-    sys.exit(_run_standalone_application())
+    run_app()

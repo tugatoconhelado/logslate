@@ -2,7 +2,7 @@ import dataclasses
 import datetime
 import enum
 import logging
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Sequence
 
 from PySide6.QtCore import (
     QModelIndex,
@@ -39,11 +39,29 @@ class LogEntry:
 
     @classmethod
     def from_object(cls, obj) -> LogEntry:
+        """
+        Convert an arbitrary incoming logging object into a standardized LogEntry.
+
+        Supports logging.LogRecord instances, dict instances (with various standard
+        key names), LogEntry instances (pass-through), and raw strings.
+
+        Parameters
+        ----------
+        obj : Any
+            The raw log record to convert.
+
+        Returns
+        -------
+        LogEntry
+            The standardized log entry.
+        """
 
         if isinstance(obj, cls):
             return obj
 
         elif isinstance(obj, logging.LogRecord):
+            # Format timestamp from LogRecord created timestamp if possible
+
             dt = datetime.datetime.fromtimestamp(obj.created, tz=datetime.UTC)
             ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             level = obj.levelname
@@ -55,19 +73,46 @@ class LogEntry:
             )
 
         elif isinstance(obj, dict):
-            ts = obj.get("timestamp", "")
-            level = obj.get("level", "")
-            origin = obj.get("origin", "")
-            msg = obj.get("message", "")
+            ts = str(
+                obj.get("timestamp")
+                or obj.get("time")
+                or obj.get("@timestamp")
+                or obj.get("date")
+                or ""
+            )
+            level_raw = (
+                obj.get("level")
+                or obj.get("levelname")
+                or obj.get("severity")
+                or obj.get("levelno")
+                or ""
+            )
+            level = level_raw
+
+            origin = str(
+                obj.get("origin") or obj.get("logger") or obj.get("name") or ""
+            )
+            msg = str(
+                obj.get("message")
+                or obj.get("msg")
+                or obj.get("text")
+                or obj.get("content")
+                or ""
+            )
 
             return cls(
                 timestamp=ts, level=level, origin=origin, message=msg, raw=obj
             )
 
-        else:
-            raise TypeError(
-                f"Cannot create LogEntry from object of type {type(obj)}"
-            )
+        # Fallback for raw string or other objects
+        ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        return cls(
+            timestamp=ts,
+            level="INFO",
+            message=str(obj),
+            origin="",
+            raw=obj,
+        )
 
 
 class LogColors(enum.Enum):
@@ -79,6 +124,13 @@ class LogColors(enum.Enum):
 
 
 class LogTableModel(QStandardItemModel):
+    """
+    QStandardItemModel backing the QTableView.
+
+    Manages 4 columns (Timestamp, Level, Origin, Message) and applies severity
+    color anchors (BackgroundRole & ForegroundRole) to every cell in a row.
+    """
+
     COL_TS = 0
     COL_LVL = 1
     COL_ORIGIN = 2
@@ -94,6 +146,14 @@ class LogTableModel(QStandardItemModel):
         self._entries: list = []
 
     def add_entry(self, log) -> LogEntry:
+        """
+        Append a single LogEntry row to the model.
+
+        Parameters
+        ----------
+        entry : LogEntry
+            LogEntry instance to insert.
+        """
         entry = LogEntry.from_object(log)
         # print(f"Received {entry} on Model.")
         self._entries.append(entry)
@@ -130,7 +190,60 @@ class LogTableModel(QStandardItemModel):
 
         return entry
 
+    def add_entries(self, entries: Sequence[LogEntry]) -> None:
+        """
+        Batch append multiple LogEntry objects for high-performance file loading.
+
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Sequence of LogEntry items to add in a single batch.
+        """
+        if not entries:
+            return
+
+        rows: list[list[QStandardItem]] = []
+        for entry in entries:
+            self._entries.append(entry)
+            fg_color = (
+                LogColors[entry.level].value
+                if entry.level in LogColors.__members__
+                else QColor("white")
+            )
+
+            # Column 0: Timestamp
+            item_ts = QStandardItem(entry.timestamp)
+            item_ts.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
+            item_ts.setData(entry.timestamp, Qt.ItemDataRole.UserRole)
+            item_ts.setEditable(False)
+
+            # Column 1: Level
+            item_lvl = QStandardItem(entry.level)
+            item_lvl.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
+            item_lvl.setData(entry.level, Qt.ItemDataRole.UserRole)
+            lvl_font = QFont()
+            lvl_font.setBold(True)
+            item_lvl.setData(lvl_font, Qt.ItemDataRole.FontRole)
+            item_lvl.setEditable(False)
+
+            item_origin = QStandardItem(entry.origin)
+            item_origin.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
+            item_origin.setData(entry.origin, Qt.ItemDataRole.UserRole)
+            item_origin.setEditable(False)
+
+            # Column 3: Message
+            item_msg = QStandardItem(entry.message)
+            item_msg.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
+            item_msg.setData(entry.message, Qt.ItemDataRole.UserRole)
+            item_msg.setEditable(False)
+
+            rows.append([item_ts, item_lvl, item_origin, item_msg])
+
+        for row in rows:
+            self.appendRow(row)
+
     def clear_entries(self):
+        """Clear all log rows from the model and reset header labels."""
         self.removeRows(0, self.rowCount())
         self._entries.clear()
         self.setHorizontalHeaderLabels(self.HEADERS)
@@ -152,6 +265,17 @@ class LogTableModel(QStandardItemModel):
         if 0 <= row < len(self._entries):
             return self._entries[row]
         return None
+
+    def get_all_entries(self) -> list[LogEntry]:
+        """
+        Return a copy of all stored LogEntry instances.
+
+        Returns
+        -------
+        list[LogEntry]
+            A list containing all stored LogEntry items.
+        """
+        return list(self._entries)
 
 
 class LogMetricsModel(QStandardItemModel):
@@ -205,6 +329,17 @@ class LogMetricsModel(QStandardItemModel):
             self._metrics_items[lvl] = (lvl_item, count_item)
 
     def increment(self, level: str, count: int = 1):
+        """
+        Increment the count for a specific level and the TOTAL count.
+
+        Parameters
+        ----------
+        level: str
+            Normalized severity level string.
+        count : int, default=1
+            Number of records to add to the counter.
+        """
+
         if level not in self._counts:
             self._counts[level] = 0
         self._counts[level] += count
@@ -213,10 +348,56 @@ class LogMetricsModel(QStandardItemModel):
         self._metrics_items[level][1].setText(str(self._counts[level]))
         self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
 
+    def increment_batch(self, entries: Sequence[LogEntry]) -> None:
+        """
+        Increment metrics from a batch of LogEntry objects in a single pass.
+
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Sequence of LogEntry instances.
+        """
+        if not entries:
+            return
+
+        batch_counts: dict[str, int] = {}
+        total = 0
+        for entry in entries:
+            sev = entry.level
+            batch_counts[sev] = batch_counts.get(sev, 0) + 1
+            total += 1
+
+        for sev, count in batch_counts.items():
+            if sev in self._counts:
+                self._counts[sev] += count
+                _, cnt_item = self._metrics_items[sev]
+                cnt_item.setText(str(self._counts[sev]))
+
+        self._counts["TOTAL"] += total
+        _, total_item = self._metrics_items["TOTAL"]
+        total_item.setText(str(self._counts["TOTAL"]))
+
     def clear_metrics(self):
+        """Reset all severity metrics to zero."""
         self._counts = {lvl: 0 for lvl in self.LEVELS}
         for _, count_item in self._metrics_items.values():
             count_item.setText("0")
+
+    def get_count(self, severity: str) -> int:
+        """
+        Get the current count for a given severity level.
+
+        Parameters
+        ----------
+        severity : str
+            Severity string ('TOTAL', 'ERROR', etc.).
+
+        Returns
+        -------
+        int
+            Current integer count.
+        """
+        return self._counts.get(severity.upper(), 0)
 
     def get_level_from_index(self, index: QModelIndex) -> str | None:
         """

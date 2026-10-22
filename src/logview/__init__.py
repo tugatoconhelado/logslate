@@ -16,23 +16,18 @@ Exports:
 from __future__ import annotations
 
 from .handler import QtLogHandler, QtLoguruSink
-from .models import (
+from .model import (
     LogEntry,
-    LogFilterProxyModel,
+    LogFilterModel,
     LogMetricsModel,
-    LogSeverity,
     LogTableModel,
 )
-from .reader import LogFileReaderThread, LogParser
-from .viewer import LogViewerWidget
+from .widget import LogViewerWidget
 
 __all__ = [
     "LogEntry",
-    "LogFileReaderThread",
-    "LogFilterProxyModel",
+    "LogFilterModel",
     "LogMetricsModel",
-    "LogParser",
-    "LogSeverity",
     "LogTableModel",
     "LogViewerWidget",
     "QtLogHandler",
