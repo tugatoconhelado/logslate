@@ -216,6 +216,7 @@ class LogTableModel(QStandardItemModel):
     COL_LVL = 1
     COL_ORIGIN = 2
     COL_MSG = 3
+    MAX_DEFAULT_LINES = 8
 
     HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
 
@@ -238,6 +239,35 @@ class LogTableModel(QStandardItemModel):
         entry = LogEntry.from_object(log)
         self.add_entries([entry])
         return entry
+
+    @classmethod
+    def format_preview(cls, message: str, max_lines: int | None = None) -> str:
+        """
+        Truncate message to max_lines if it exceeds the limit.
+
+        Parameters
+        ----------
+        message : str
+            The log message to format.
+        max_lines : int, optional
+            Maximum number of lines to display. If None, defaults to
+            MAX_DEFAULT_LINES.
+
+        Returns
+        -------
+        str
+            The formatted message, truncated with an ellipsis if necessary.
+
+        """
+        limit = cls.MAX_DEFAULT_LINES if max_lines is None else max_lines
+        lines = message.splitlines()
+        if len(lines) <= limit:
+            return message
+        shown = "\n".join(lines[:limit])
+        hidden = len(lines) - limit
+        if limit == 1:
+            return f"{shown}   [+{hidden} lines]"
+        return f"{shown}\n... [+{hidden} more lines — double-click to expand]"
 
     def add_entries(self, entries: Sequence[LogEntry]) -> None:
         """
@@ -277,7 +307,7 @@ class LogTableModel(QStandardItemModel):
             item_origin.setEditable(False)
 
             # Column 3: Message
-            item_msg = QStandardItem(entry.message)
+            item_msg = QStandardItem(self.format_preview(entry.message))
             item_msg.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
             item_msg.setData(entry.message, Qt.ItemDataRole.UserRole)
             item_msg.setEditable(False)
@@ -559,7 +589,7 @@ class LogFilterModel(QSortFilterProxyModel):
 
         for col in range(model.columnCount()):
             index = model.index(source_row, col, source_parent)
-            text = str(model.data(index, Qt.ItemDataRole.DisplayRole) or "")
+            text = str(model.data(index, Qt.ItemDataRole.UserRole) or "")
             if text and self._compiled_regex.match(text).hasMatch():
                 return True
         return False

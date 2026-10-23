@@ -4,6 +4,7 @@ LogViewerWidget - A reusable QWidget for displaying and navigating log entries.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QModelIndex, Qt, Signal, Slot
@@ -13,14 +14,17 @@ from PySide6.QtGui import (
     QFont,
     QFontDatabase,
     QGuiApplication,
+    QStandardItem,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QTableView,
@@ -29,17 +33,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .model import LogFilterModel, LogMetricsModel, LogTableModel
+from .model import LogEntry, LogFilterModel, LogMetricsModel, LogTableModel
+from .reader import LogFileReaderThread
 
 __all__ = ["LogViewerWidget"]
 
 
 class LogViewerWidget(QWidget):
     log_received = Signal(object)
+    file_load_started = Signal(str)
+    file_load_completed = Signal(int)
+    file_load_error = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
+        self._reader_thread: LogFileReaderThread | None = None
         self._auto_scroll: bool = True
         self.table_model = LogTableModel(self)
         self.metrics_model = LogMetricsModel(self)
@@ -78,6 +87,13 @@ class LogViewerWidget(QWidget):
         )
         self.filter_edit.setClearButtonEnabled(True)
         self.top_bar_layout.addWidget(self.filter_edit)
+
+        # Load file
+        self.open_btn = QPushButton("Open", self)
+        self.open_btn.setToolTip(
+            "Asynchronously load and parse a .log, .txt, or .jsonl file."
+        )
+        self.top_bar_layout.addWidget(self.open_btn)
 
         # Clear button
         self.clear_btn = QPushButton("Clear", self)
@@ -133,6 +149,9 @@ class LogViewerWidget(QWidget):
             Qt.ContextMenuPolicy.CustomContextMenu
         )
         self.log_table.verticalHeader().setVisible(False)
+        self.log_table.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
         self.log_table.horizontalHeader().setHighlightSections(False)
 
         header = self.log_table.horizontalHeader()
@@ -173,6 +192,8 @@ class LogViewerWidget(QWidget):
             self._create_context_menu
         )
         self.log_received.connect(self.handle_log)
+        self.open_btn.clicked.connect(self._on_open_file_clicked)
+        self.log_table.doubleClicked.connect(self._toggle_row_expansion)
 
     # =========================================================================
     # Incoming Logs
@@ -284,7 +305,7 @@ class LogViewerWidget(QWidget):
         lines: list[str] = []
         for index in selection:
             text = str(
-                self.filter_model.data(index, Qt.ItemDataRole.DisplayRole) or ""
+                self.filter_model.data(index, Qt.ItemDataRole.UserRole) or ""
             )
             lines.append(text)
 
@@ -305,9 +326,7 @@ class LogViewerWidget(QWidget):
             for col in range(self.filter_model.columnCount()):
                 cell_index = self.filter_model.index(index.row(), col)
                 text = str(
-                    self.filter_model.data(
-                        cell_index, Qt.ItemDataRole.DisplayRole
-                    )
+                    self.filter_model.data(cell_index, Qt.ItemDataRole.UserRole)
                     or ""
                 )
                 row_data.append(text)
@@ -329,6 +348,126 @@ class LogViewerWidget(QWidget):
         for sev in LogMetricsModel.LEVELS:
             summary[sev] = self.metrics_model.get_count(sev)
         return summary
+
+    # =========================================================================
+    # Row expansion
+    # =========================================================================
+    @Slot(QModelIndex)
+    def _toggle_row_expansion(self, proxy_index: QModelIndex) -> None:
+        """Toggle a multiline log row between full message and single-line summary."""
+        if not proxy_index.isValid():
+            return
+
+        source_index: QModelIndex = self.filter_model.mapToSource(proxy_index)
+        msg_item: QStandardItem = self.table_model.item(
+            source_index.row(), LogTableModel.COL_MSG
+        )
+        if not msg_item:
+            return
+
+        full_msg: str = msg_item.data(Qt.ItemDataRole.UserRole) or ""
+        if "\n" not in full_msg:
+            return  # Single-line log, nothing to collapse/expand
+
+        current_display: str = msg_item.text()
+
+        if current_display != full_msg:
+            # Currently in preview or 1-line collapsed state -> expand
+            msg_item.setText(full_msg)
+
+        else:
+            # Currently fully expanded -> collapse to 1 line!
+            msg_item.setText(
+                LogTableModel.format_preview(full_msg, max_lines=1)
+            )
+
+    # =========================================================================
+    # File handling
+    # =========================================================================
+    def _on_open_file_clicked(self):
+        """Open a file dialog and start background file loading."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Log File",
+            str(Path.home()),
+            "Log Files (*.log *.txt *.jsonl);;All Files (*)",
+        )
+        if file_path:
+            self.load_log_file(file_path)
+
+    def load_log_file(self, file_path: str | Path) -> None:
+        """Asynchronously load a log file in a background thread."""
+        path_obj = Path(file_path)
+        if not path_obj.exists():
+            msg = f"File {file_path} not found."
+            self.status_lbl.setText(msg)
+            self.file_load_error.emit(msg)
+            return
+
+        # Cancel any currently running reader thread
+        if self._reader_thread and self._reader_thread.isRunning():
+            self._reader_thread.cancel()
+            self._reader_thread.wait(2000)
+
+        self.file_load_started.emit(str(path_obj))
+        self.status_lbl.setText(f"Loading {path_obj.name}...")
+        self.open_btn.setEnabled(False)
+
+        self._reader_thread = LogFileReaderThread(
+            path_obj, chunk_size=500, parent=self
+        )
+
+        self._reader_thread.chunk_ready.connect(self._on_file_chunk_ready)
+        self._reader_thread.progress_updated.connect(
+            self._on_file_progress_updated
+        )
+        self._reader_thread.finished_reading.connect(
+            self._on_file_read_finished
+        )
+        self._reader_thread.error_occurred.connect(self._on_file_read_error)
+        self._reader_thread.start()
+
+    @Slot(list)
+    def _on_file_chunk_ready(self, entries: list[LogEntry]) -> None:
+        """Handle incoming batch of parsed LogEntry items from the reader thread."""
+        self.table_model.add_entries(entries)
+        self.metrics_model.increment_batch(entries)
+        self._update_status()
+        if self._auto_scroll:
+            self.log_table.scrollToBottom()
+
+    @Slot(int, int)
+    def _on_file_progress_updated(
+        self, lines_read: int, total_bytes: int
+    ) -> None:
+        """Update status bar with ongoing file load progress."""
+        kb = total_bytes / 1024.0
+        self.status_lbl.setText(
+            f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)"
+        )
+
+    @Slot(int)
+    def _on_file_read_finished(self, total_entries: int) -> None:
+        """Re-enable the Open button and emit completion signal when done."""
+        self.open_btn.setEnabled(True)
+        self._update_status()
+        self.file_load_completed.emit(total_entries)
+
+    @Slot(str)
+    def _on_file_read_error(self, err_msg: str) -> None:
+        """Handle errors from the background file reader thread."""
+        self.open_btn.setEnabled(True)
+        self.status_lbl.setText(f"Error loading file: {err_msg}")
+        self.file_load_error.emit(err_msg)
+        if self.isVisible():
+            QMessageBox.warning(self, "Log File Read Error", err_msg)
+
+    def closeEvent(self, event: Any) -> None:
+        """Ensure background reader thread is cleanly stopped when widget closes."""
+        if self._reader_thread and self._reader_thread.isRunning():
+            self._reader_thread.cancel()
+            self._reader_thread.wait(2000)
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":

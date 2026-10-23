@@ -11,8 +11,10 @@ This module implements:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import ClassVar
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -49,6 +51,9 @@ class LogParser:
         re.IGNORECASE,
     )
 
+    # Custom user-registered regex patterns (evaluated first!)
+    _CUSTOM_PATTERNS: ClassVar[list[re.Pattern[str]]] = []
+
     @classmethod
     def parse_line(cls, line: str) -> LogEntry | None:
         """
@@ -68,22 +73,29 @@ class LogParser:
         if not stripped:
             return None
 
-        # Attempt standard timestamp + level pattern
-        match = cls._PATTERN_STANDARD.match(stripped)
-        if match:
-            ts = match.group("timestamp").strip()
-            origin = (match.group("origin") or "").strip()
-            level = LogSeverity.normalize(match.group("level"))
-            msg = match.group("message")
-            return LogEntry(
-                timestamp=ts,
-                level=level,
-                message=msg,
-                raw=stripped,
-                origin=origin,
-            )
+        # Attempt JSON / NDJSON line first (if line starts with '{')
+        json_entry = cls._parse_json_line(stripped)
+        if json_entry is not None:
+            return json_entry
 
-        # Attempt level-only bracket pattern
+        # Attempt user-registered custom patterns, then standard pattern
+        for pattern in [*cls._CUSTOM_PATTERNS, cls._PATTERN_STANDARD]:
+            match = pattern.match(stripped)
+            if match:
+                groups = match.groupdict()
+                ts = (groups.get("timestamp") or "").strip()
+                origin = (groups.get("origin") or "").strip()
+                level = LogSeverity.normalize(groups.get("level"))
+                msg = groups.get("message") or ""
+                return LogEntry(
+                    timestamp=ts,
+                    level=level,
+                    message=msg,
+                    raw=stripped,
+                    origin=origin,
+                )
+
+        # Attempt level-only bracket pattern (e.g. "[ERROR] message")
         match_lvl = cls._PATTERN_LEVEL_ONLY.match(stripped)
         if match_lvl:
             level = LogSeverity.normalize(match_lvl.group("level"))
@@ -92,13 +104,73 @@ class LogParser:
                 timestamp="", level=level, message=msg, raw=stripped
             )
 
-        # Fallback: Treat as unstructured line (e.g. continuation or custom format)
+        # Fallback: Treat as unstructured line (e.g. traceback continuation)
         return LogEntry(
             timestamp="",
             level=LogSeverity.INFO,
             message=stripped,
             raw=stripped,
         )
+
+    @classmethod
+    def register_pattern(cls, pattern: str | re.Pattern[str]) -> None:
+        """
+        Register a custom regex pattern with named groups:
+        (?P<timestamp>...), (?P<level>...), (?P<origin>...), (?P<message>...)
+        """
+        compiled = (
+            re.compile(pattern, re.IGNORECASE)
+            if isinstance(pattern, str)
+            else pattern
+        )
+        cls._CUSTOM_PATTERNS.insert(0, compiled)
+
+    @classmethod
+    def _parse_json_line(cls, stripped: str) -> LogEntry | None:
+        """Attempt to parse a JSON / NDJSON log line (standard or Loguru serialized)."""
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            return None
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        # Support Loguru's `logger.add("file.jsonl", serialize=True)` structure
+        if "record" in data and isinstance(data["record"], dict):
+            rec = data["record"]
+            time_val = rec.get("time", {})
+            lvl_val = rec.get("level", {})
+            msg = str(rec.get("message") or "")
+            # If an exception was logged, attach the traceback (or exception type/value)
+            exc = rec.get("exception")
+            if isinstance(exc, dict) and exc.get("type"):
+                raw_text = str(data.get("text") or "")
+                msg = f"{msg} | {exc.get('type')}: {exc.get('value')}"
+                if "\n" in raw_text:
+                    # Everything after the first newline in `data["text"]` is the traceback
+                    traceback_str = raw_text.split("\n", 1)[1].rstrip()
+                    msg = f"{msg}\n{traceback_str}"
+
+            return LogEntry(
+                timestamp=str(
+                    time_val.get("repr", "")
+                    if isinstance(time_val, dict)
+                    else time_val
+                ),
+                level=LogSeverity.normalize(
+                    lvl_val.get("name", "INFO")
+                    if isinstance(lvl_val, dict)
+                    else lvl_val
+                ),
+                origin=str(rec.get("name") or ""),
+                message=msg,
+                raw=data,
+            )
+        # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)!
+        entry = LogEntry.from_object(data)
+        entry.level = LogSeverity.normalize(entry.level)
+        return entry
 
 
 class LogFileReaderThread(QThread):
