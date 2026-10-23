@@ -1,0 +1,130 @@
+from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtGui import QGuiApplication
+
+from logview.model import LogMetricsModel
+
+
+class TestLogViewerWidget:
+    """Integration and GUI tests for LogViewerWidget."""
+
+    def test_initial_layout_and_state(self, viewer):
+        """Test zero layout margins and initial empty state."""
+        margins = viewer.layout().contentsMargins()
+        assert margins.left() == 0
+        assert margins.top() == 0
+        assert margins.right() == 0
+        assert margins.bottom() == 0
+
+        assert viewer.table_model.rowCount() == 0
+        assert viewer.filter_model.rowCount() == 0
+        assert viewer.autoscroll_check.isChecked() is True
+        assert viewer._auto_scroll is True
+        assert viewer.get_metrics_summary()["TOTAL"] == 0
+
+    def test_log_received_signal_pipeline(self, viewer, sample_entries):
+        """Test that emitting to log_received populates table, metrics, and status."""
+        for entry in sample_entries:
+            viewer.log_received.emit(entry)
+
+        assert viewer.table_model.rowCount() == len(sample_entries)
+        assert viewer.filter_model.rowCount() == len(sample_entries)
+
+        summary = viewer.get_metrics_summary()
+        assert summary["TOTAL"] == 5
+        assert summary["INFO"] == 2
+        assert summary["WARNING"] == 1
+        assert summary["ERROR"] == 1
+        assert summary["DEBUG"] == 1
+        assert summary["CRITICAL"] == 0
+        assert viewer.status_lbl.text() == "Showing all 5 logs"
+
+    def test_text_filter_input_updates_table_and_status(
+        self, viewer, sample_entries
+    ):
+        """Test typing in filter_edit filters rows and updates status label."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+
+        viewer.filter_edit.setText("redis")
+        assert viewer.filter_model.rowCount() == 1
+        assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
+
+        viewer.filter_edit.clear()
+        assert viewer.filter_model.rowCount() == 5
+        assert viewer.status_lbl.text() == "Showing all 5 logs"
+
+    def test_sidebar_click_filters_by_level(self, viewer, sample_entries):
+        """Test clicking a level in the sidebar filters the table and updates labels."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+
+        # Find row index for "ERROR" in LogMetricsModel.LEVELS
+        error_row = LogMetricsModel.LEVELS.index("ERROR")
+        error_index = viewer.metrics_model.index(error_row, 0)
+
+        viewer._handle_sidebar_click(error_index)
+        assert viewer.filter_model.rowCount() == 1
+        assert viewer.filter_status_lbl.text() == "Level Filter: ERROR"
+        assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
+
+        # Click "TOTAL" (row 0) to reset level filter
+        total_index = viewer.metrics_model.index(0, 0)
+        viewer._handle_sidebar_click(total_index)
+        assert viewer.filter_model.rowCount() == 5
+        assert viewer.filter_status_lbl.text() == "Level Filter: All"
+        assert viewer.status_lbl.text() == "Showing all 5 logs"
+
+    def test_clear_button_resets_table_and_metrics(
+        self, viewer, sample_entries, qtbot
+    ):
+        """Test clicking the Clear button clears table rows and resets counters."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+
+        assert viewer.table_model.rowCount() == 5
+
+        qtbot.mouseClick(viewer.clear_btn, Qt.MouseButton.LeftButton)
+
+        assert viewer.table_model.rowCount() == 0
+        assert viewer.filter_model.rowCount() == 0
+        assert viewer.get_metrics_summary()["TOTAL"] == 0
+        assert viewer.status_lbl.text() == "No logs loaded"
+
+    def test_autoscroll_checkbox_toggle(self, viewer):
+        """Test toggling the auto-scroll checkbox updates internal state."""
+        assert viewer._auto_scroll is True
+
+        viewer.autoscroll_check.setChecked(False)
+        assert viewer._auto_scroll is False
+
+        viewer.autoscroll_check.setChecked(True)
+        assert viewer._auto_scroll is True
+
+    def test_copy_selected_messages_and_rows(self, viewer, sample_entries):
+        """Test copying selected messages and tab-separated rows to the clipboard."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+
+        # Select the first row (index 0) in log_table
+        first_row_index = viewer.filter_model.index(0, 0)
+        viewer.log_table.selectionModel().select(
+            first_row_index,
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+
+        clipboard = QGuiApplication.clipboard()
+
+        # 1. Test copying message only
+        viewer._copy_selected_messages()
+        assert clipboard.text() == "User login user=nicky"
+
+        # 2. Test copying full row (tab-separated)
+        viewer._copy_selected_rows()
+        expected_row = (
+            "2024-06-01 10:00:00\t"
+            + "INFO\t"
+            + "auth_service\t"
+            + "User login user=nicky"
+        )
+        assert clipboard.text() == expected_row

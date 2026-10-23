@@ -14,16 +14,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
-try:
-    from .models import LogEntry, LogSeverity
-except ImportError:
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from logview.models import LogEntry, LogSeverity
+from .model import LogEntry, LogSeverity
 
 
 class LogParser:
@@ -38,19 +31,21 @@ class LogParser:
            INFO level and treats the line as a message.
     """
 
-    # Primary regex: matches standard date/time, optional separator, level, and message
+    # Primary regex: matches standard date/time, optional
+    # separator, level, origin, and message
     _PATTERN_STANDARD = re.compile(
         r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
-        r"\s*(?:[-:]\s*|\[|\s+)"
-        r"(?P<level>CRITICAL|FATAL|ERROR|WARN|WARNING|INFO|DEBUG|TRACE)"
-        r"(?:\]|\s*[-:]\s*|\s+)"
+        r"\s*(?:[-:|]\s*|\s+)"
+        r"(?:(?P<origin>[\w.-]+)\s+[-:|]\s+)?"
+        r"\[?(?P<level>[A-Z_]{3,15})\]?"
+        r"(?:\s*[-:|]\s*|\s+)"
         r"(?P<message>.*)$",
         re.IGNORECASE,
     )
 
     # Secondary regex: bracketed level without leading timestamp
     _PATTERN_LEVEL_ONLY = re.compile(
-        r"^\[(?P<level>CRITICAL|FATAL|ERROR|WARN|WARNING|INFO|DEBUG)\]\s+(?P<message>.*)$",
+        r"^\[(?P<level>[A-Z_]{3,15})\]\s+(?P<message>.*)$",
         re.IGNORECASE,
     )
 
@@ -77,9 +72,16 @@ class LogParser:
         match = cls._PATTERN_STANDARD.match(stripped)
         if match:
             ts = match.group("timestamp").strip()
+            origin = (match.group("origin") or "").strip()
             level = LogSeverity.normalize(match.group("level"))
             msg = match.group("message")
-            return LogEntry(timestamp=ts, level=level, message=msg, raw=stripped)
+            return LogEntry(
+                timestamp=ts,
+                level=level,
+                message=msg,
+                raw=stripped,
+                origin=origin,
+            )
 
         # Attempt level-only bracket pattern
         match_lvl = cls._PATTERN_LEVEL_ONLY.match(stripped)
@@ -183,7 +185,9 @@ class LogFileReaderThread(QThread):
                         break
 
                     lines_read += 1
-                    total_bytes_read += len(line.encode("utf-8", errors="replace"))
+                    total_bytes_read += len(
+                        line.encode("utf-8", errors="replace")
+                    )
 
                     entry = LogParser.parse_line(line)
                     if entry is None:
@@ -198,7 +202,9 @@ class LogFileReaderThread(QThread):
                             total_entries += 1
                             if len(chunk) >= self._chunk_size:
                                 self.chunk_ready.emit(list(chunk))
-                                self.progress_updated.emit(lines_read, total_bytes_read)
+                                self.progress_updated.emit(
+                                    lines_read, total_bytes_read
+                                )
                                 chunk.clear()
 
                         current_entry = entry

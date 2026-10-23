@@ -7,6 +7,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QTimer, Signal, SignalInstance
 
 from .handler import QtLogHandler
+from .model import LogSeverity
 
 # Example log pool
 SAMPLE_EVENTS: list[tuple[str, str]] = [
@@ -41,6 +42,18 @@ SAMPLE_EVENTS: list[tuple[str, str]] = [
     (
         "WARNING",
         "Slow API response: /api/v1/reports took 1420ms (threshold=1000ms)",
+    ),
+    (
+        "SUCCESS",
+        "User authentication successful (user_id=10492, role=admin)",
+    ),
+    (
+        "TRACE",
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
+    ),
+    (
+        "QUEST",
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
     ),
     (
         "CRITICAL",
@@ -82,7 +95,7 @@ class _LogSimulationWorker(QObject):
         self.qt_handler = QtLogHandler(self.log_signal)
 
         self.logger = logging.getLogger(__name__)
-        self.logger.setLevel(logging.DEBUG)
+        self.logger.setLevel(1)
 
         console_handler = logging.StreamHandler()
         console_handler.setLevel(logging.INFO)
@@ -98,6 +111,10 @@ class _LogSimulationWorker(QObject):
         self.logger.error(
             "This output fires on BOTH the console and gets saved to file."
         )
+
+        logging.addLevelName(5, "TRACE")
+        logging.addLevelName(25, "SUCCESS")
+        logging.addLevelName(8, "QUEST")
 
     def start_simulation(self, interval_ms: int = 400) -> None:
         """
@@ -121,4 +138,13 @@ class _LogSimulationWorker(QObject):
         """Generate a random log record dict for simulation purposes."""
         self._counter += 1
         level, msg = random.choice(SAMPLE_EVENTS)
-        self.logger.log(getattr(logging, level), msg)
+        aliases = {
+            "TRACE": 5,
+            "QUEST": 8,
+            "SUCCESS": 25,
+        }
+        if level in ["TRACE", "QUEST", "SUCCESS"]:
+            level = aliases[level]
+            self.logger.log(level, msg)
+        else:
+            self.logger.log(getattr(logging, level, 10), msg)

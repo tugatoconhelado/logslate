@@ -14,6 +14,93 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 
 
+class LogSeverity:
+    """Severity definitions, alias normalization, and extensible color palette."""
+
+    TOTAL = "TOTAL"
+    TRACE = "TRACE"
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    SUCCESS = "SUCCESS"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
+
+    # Only map synonyms/aliases and standard Python/Loguru integer level numbers
+    _ALIASES: ClassVar[dict[str | int, str]] = {
+        5: TRACE,  # Loguru TRACE
+        logging.DEBUG: DEBUG,  # 10
+        logging.INFO: INFO,  # 20
+        25: SUCCESS,  # Loguru SUCCESS
+        logging.WARNING: WARNING,  # 30
+        logging.ERROR: ERROR,  # 40
+        logging.CRITICAL: CRITICAL,  # 50
+        "WARN": WARNING,
+        "FATAL": CRITICAL,
+        "CRIT": CRITICAL,
+        "ERR": ERROR,
+        "INFORMATION": INFO,
+        "DBG": DEBUG,
+    }
+
+    # Catppuccin Mocha palette + fallback color for unregistered custom levels
+    _COLORS: ClassVar[dict[str, QColor]] = {
+        TRACE: QColor("#b4befe"),  # Lavender
+        DEBUG: QColor("#89b4fa"),  # Blue
+        INFO: QColor("#94e2d5"),  # Teal
+        SUCCESS: QColor("#a6e3a1"),  # Green
+        WARNING: QColor("#f9e2af"),  # Yellow
+        ERROR: QColor("#f38ba8"),  # Red
+        CRITICAL: QColor("#ef4444"),  # Ruby Red
+    }
+    DEFAULT_CUSTOM_COLOR: ClassVar[QColor] = QColor(
+        "#cba6f7"
+    )  # Mauve for custom levels
+
+    @classmethod
+    def register_level(cls, name: str, color: str | QColor) -> str:
+        """Register a custom log level and its display color."""
+        clean_name = name.strip().upper()
+        cls._COLORS[clean_name] = (
+            QColor(color) if isinstance(color, str) else color
+        )
+        return clean_name
+
+    @classmethod
+    def normalize(cls, level: str | int | None) -> str:
+        """
+        Normalize aliases and numbers while preserving custom level names.
+        """
+        if level is None:
+            return cls.INFO
+        if isinstance(level, int):
+            if level in cls._ALIASES:
+                return cls._ALIASES[level]
+            # Check if a custom level name was registered in Python's logging module
+            custom_name = logging.getLevelName(level)
+            if isinstance(custom_name, str) and not custom_name.startswith(
+                "Level "
+            ):
+                return custom_name.strip().upper()
+            return f"LEVEL {level}"
+        if isinstance(level, str):
+            clean = level.strip().upper()
+            if not clean:
+                return cls.INFO
+            if clean.isdigit():
+                return cls.normalize(int(clean))
+            # If it's a known alias (e.g. "WARN" -> "WARNING"), map it;
+            # otherwise KEEP the custom level name (e.g. "AUDIT" -> "AUDIT")!
+            return cls._ALIASES.get(clean, clean)
+        return cls.INFO
+
+    @classmethod
+    def get_color(cls, level: str) -> QColor:
+        """Get the QColor for a standard or custom level."""
+        norm = cls.normalize(level)
+        return cls._COLORS.get(norm, cls.DEFAULT_CUSTOM_COLOR)
+
+
 @dataclasses.dataclass
 class LogEntry:
     """
@@ -33,8 +120,8 @@ class LogEntry:
 
     timestamp: str
     level: str
-    origin: str
     message: str
+    origin: str = ""
     raw: Any = None
 
     @classmethod
@@ -64,7 +151,7 @@ class LogEntry:
 
             dt = datetime.datetime.fromtimestamp(obj.created, tz=datetime.UTC)
             ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            level = obj.levelname
+            level = LogSeverity.normalize(obj.levelname)
             origin = obj.name
             msg = obj.getMessage()
 
@@ -87,7 +174,7 @@ class LogEntry:
                 or obj.get("levelno")
                 or ""
             )
-            level = level_raw
+            level = LogSeverity.normalize(level_raw)
 
             origin = str(
                 obj.get("origin") or obj.get("logger") or obj.get("name") or ""
@@ -105,7 +192,9 @@ class LogEntry:
             )
 
         # Fallback for raw string or other objects
-        ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        ts = datetime.datetime.now(datetime.UTC).strftime(
+            "%Y-%m-%d %H:%M:%S.%f"
+        )[:-3]
         return cls(
             timestamp=ts,
             level="INFO",
@@ -113,14 +202,6 @@ class LogEntry:
             origin="",
             raw=obj,
         )
-
-
-class LogColors(enum.Enum):
-    CRITICAL = QColor("#ef4444")
-    ERROR = QColor("#f38ba8")
-    WARNING = QColor("#f9e2af")
-    INFO = QColor("#94e2d5")
-    DEBUG = QColor("#89b4fa")
 
 
 class LogTableModel(QStandardItemModel):
@@ -155,39 +236,7 @@ class LogTableModel(QStandardItemModel):
             LogEntry instance to insert.
         """
         entry = LogEntry.from_object(log)
-        # print(f"Received {entry} on Model.")
-        self._entries.append(entry)
-
-        fg_color = (
-            LogColors[entry.level].value
-            if entry.level in LogColors.__members__
-            else QColor("white")
-        )
-
-        ts_item = QStandardItem(entry.timestamp)
-        ts_item.setData(entry.timestamp, role=Qt.ItemDataRole.UserRole)
-        ts_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-        ts_item.setEditable(False)
-
-        lvl_item = QStandardItem(entry.level)
-        lvl_item.setData(entry.level, role=Qt.ItemDataRole.UserRole)
-        lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-        lvl_item.setEditable(False)
-
-        origin_item = QStandardItem(entry.origin)
-        origin_item.setData(entry.origin, role=Qt.ItemDataRole.UserRole)
-        origin_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-        origin_item.setEditable(False)
-
-        msg_item = QStandardItem(entry.message)
-        msg_item.setData(entry.message, role=Qt.ItemDataRole.UserRole)
-        msg_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-        msg_item.setEditable(False)
-
-        row = [ts_item, lvl_item, origin_item, msg_item]
-
-        self.appendRow(row)
-
+        self.add_entries([entry])
         return entry
 
     def add_entries(self, entries: Sequence[LogEntry]) -> None:
@@ -205,11 +254,7 @@ class LogTableModel(QStandardItemModel):
         rows: list[list[QStandardItem]] = []
         for entry in entries:
             self._entries.append(entry)
-            fg_color = (
-                LogColors[entry.level].value
-                if entry.level in LogColors.__members__
-                else QColor("white")
-            )
+            fg_color = LogSeverity.get_color(entry.level)
 
             # Column 0: Timestamp
             item_ts = QStandardItem(entry.timestamp)
@@ -281,8 +326,10 @@ class LogTableModel(QStandardItemModel):
 class LogMetricsModel(QStandardItemModel):
     LEVELS: ClassVar[list[str]] = [
         "TOTAL",
+        "TRACE",
         "DEBUG",
         "INFO",
+        "SUCCESS",
         "WARNING",
         "ERROR",
         "CRITICAL",
@@ -299,34 +346,8 @@ class LogMetricsModel(QStandardItemModel):
     def _init_rows(self):
         self.setColumnCount(2)
         self.setHorizontalHeaderLabels(["Level", "Count"])
-        for idx, lvl in enumerate(self.LEVELS):
-            lvl_item = QStandardItem(lvl)
-            lvl_item.setEditable(False)
-
-            count_item = QStandardItem(str(self._counts[lvl]))
-            count_item.setEditable(False)
-
-            if lvl != "TOTAL":
-                fg_color = LogColors[lvl].value
-                lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-                count_item.setData(
-                    fg_color, role=Qt.ItemDataRole.ForegroundRole
-                )
-            else:
-                total_font = QFont()
-                total_font.setBold(True)
-                lvl_item.setData(lvl, role=Qt.ItemDataRole.FontRole)
-                count_item.setData(
-                    self._counts[lvl], role=Qt.ItemDataRole.FontRole
-                )
-
-            lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
-            count_item.setData(self._counts[lvl], role=Qt.ItemDataRole.UserRole)
-
-            self.setItem(idx, 0, lvl_item)
-            self.setItem(idx, 1, count_item)
-
-            self._metrics_items[lvl] = (lvl_item, count_item)
+        for lvl in self.LEVELS:
+            self._add_level_row(lvl)
 
     def increment(self, level: str, count: int = 1):
         """
@@ -340,12 +361,16 @@ class LogMetricsModel(QStandardItemModel):
             Number of records to add to the counter.
         """
 
-        if level not in self._counts:
-            self._counts[level] = 0
-        self._counts[level] += count
+        norm_level = LogSeverity.normalize(level)
+        if norm_level not in self._metrics_items:
+            self._add_level_row(
+                norm_level
+            )  # <-- Dynamically adds custom level to sidebar!
+        self._counts[norm_level] += count
         self._counts["TOTAL"] += count
-
-        self._metrics_items[level][1].setText(str(self._counts[level]))
+        self._metrics_items[norm_level][1].setText(
+            str(self._counts[norm_level])
+        )
         self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
 
     def increment_batch(self, entries: Sequence[LogEntry]) -> None:
@@ -359,27 +384,13 @@ class LogMetricsModel(QStandardItemModel):
         """
         if not entries:
             return
-
-        batch_counts: dict[str, int] = {}
-        total = 0
         for entry in entries:
-            sev = entry.level
-            batch_counts[sev] = batch_counts.get(sev, 0) + 1
-            total += 1
-
-        for sev, count in batch_counts.items():
-            if sev in self._counts:
-                self._counts[sev] += count
-                _, cnt_item = self._metrics_items[sev]
-                cnt_item.setText(str(self._counts[sev]))
-
-        self._counts["TOTAL"] += total
-        _, total_item = self._metrics_items["TOTAL"]
-        total_item.setText(str(self._counts["TOTAL"]))
+            self.increment(entry.level, 1)
 
     def clear_metrics(self):
         """Reset all severity metrics to zero."""
-        self._counts = {lvl: 0 for lvl in self.LEVELS}
+        for lvl in self._counts:
+            self._counts[lvl] = 0
         for _, count_item in self._metrics_items.values():
             count_item.setText("0")
 
@@ -420,6 +431,27 @@ class LogMetricsModel(QStandardItemModel):
         if level_item:
             return level_item.data(Qt.ItemDataRole.UserRole)
         return None
+
+    def _add_level_row(self, lvl: str) -> None:
+        """Create and append a row for a standard or custom severity level."""
+        self._counts[lvl] = 0
+        lvl_item = QStandardItem(lvl)
+        lvl_item.setEditable(False)
+        count_item = QStandardItem("0")
+        count_item.setEditable(False)
+        if lvl != "TOTAL":
+            fg_color = LogSeverity.get_color(lvl)
+            lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+            count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+        else:
+            total_font = QFont()
+            total_font.setBold(True)
+            lvl_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+            count_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+        lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
+        count_item.setData(0, role=Qt.ItemDataRole.UserRole)
+        self.appendRow([lvl_item, count_item])
+        self._metrics_items[lvl] = (lvl_item, count_item)
 
 
 class LogFilterModel(QSortFilterProxyModel):

@@ -1,9 +1,5 @@
 """
-widget.py - Compatibility module re-exporting LogViewerWidget and standalone demo runner.
-
-If executed directly (`python src/logview/widget.py` or `python -m logview.widget`),
-it wraps LogViewerWidget inside a QMainWindow and loads mock logging simulation data
-to act as a standalone application.
+LogViewerWidget - A reusable QWidget for displaying and navigating log entries.
 """
 
 from __future__ import annotations
@@ -142,7 +138,7 @@ class LogViewerWidget(QWidget):
         header = self.log_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
 
         font: QFont = QFontDatabase.systemFont(
@@ -176,6 +172,7 @@ class LogViewerWidget(QWidget):
         self.log_table.customContextMenuRequested.connect(
             self._create_context_menu
         )
+        self.log_received.connect(self.handle_log)
 
     # =========================================================================
     # Incoming Logs
@@ -235,6 +232,7 @@ class LogViewerWidget(QWidget):
         else:
             self.filter_model.set_level_filter(level)
             self.filter_status_lbl.setText(f"Level Filter: {level}")
+        self._update_status()
 
     @Slot(QModelIndex)
     def _handle_sidebar_click(self, index: QModelIndex):

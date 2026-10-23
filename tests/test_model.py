@@ -1,0 +1,288 @@
+"""
+Unit tests for the logview.model module.
+"""
+
+import logging
+
+from PySide6.QtCore import QModelIndex
+
+from logview.model import (
+    LogEntry,
+    LogFilterModel,
+    LogMetricsModel,
+    LogTableModel,
+)
+
+
+class TestLogEntry:
+    """Unit tests for the LogEntry class."""
+
+    def test_from_object_with_log_entry(self):
+        """Test LogEntry.from_object with a LogEntry instance."""
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26.123",
+            level="INFO",
+            message="Test log entry",
+        )
+        result = LogEntry.from_object(entry)
+        assert result == entry
+
+    def test_from_object_with_log_records(self):
+        """Test LogEntry.from_object with a LogRecord instance."""
+        record = logging.LogRecord(
+            name="test_logger",
+            level=logging.WARNING,
+            pathname="test.py",
+            lineno=10,
+            msg="Disk space low on %s",
+            args=("/mnt/data",),
+            exc_info=None,
+        )
+        entry = LogEntry.from_object(record)
+        assert entry.level == "WARNING"
+        assert entry.message == "Disk space low on /mnt/data"
+        assert entry.origin == "test_logger"
+        assert entry.timestamp is not None
+
+    def test_from_object_with_dict(self):
+        """Test LogEntry.from_object with a dictionary."""
+        dict_data = {
+            "time": "2026-08-01 19:21:26.123",
+            "severity": "ERROR",
+            "content": "Database replication timeout",
+        }
+        entry = LogEntry.from_object(dict_data)
+        assert entry.timestamp == "2026-08-01 19:21:26.123"
+        assert entry.level == "ERROR"
+        assert entry.message == "Database replication timeout"
+
+
+class TestLogTableModel:
+    """Unit tests for the LogTableModel class."""
+
+    def test_add_entry(self, table_model):
+        """Test adding a LogEntry to the LogTableModel."""
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26.123",
+            level="INFO",
+            message="Test log entry",
+        )
+        table_model.add_entry(entry)
+        assert table_model.rowCount() == 1
+        assert table_model.get_entry(0) == entry
+        assert table_model.data(table_model.index(0, 0)) == entry.timestamp
+        assert table_model.data(table_model.index(0, 1)) == entry.level
+        assert table_model.data(table_model.index(0, 2)) == entry.origin
+        assert table_model.data(table_model.index(0, 3)) == entry.message
+
+    def test_add_entries(self, sample_entries, table_model):
+        """Test adding multiple LogEntry instances to the LogTable"""
+        table_model.add_entries(sample_entries)
+        assert table_model.rowCount() == len(sample_entries)
+        for i, entry in enumerate(sample_entries):
+            assert table_model.get_entry(i) == entry
+            assert table_model.data(table_model.index(i, 0)) == entry.timestamp
+            assert table_model.data(table_model.index(i, 1)) == entry.level
+            assert table_model.data(table_model.index(i, 2)) == entry.origin
+            assert table_model.data(table_model.index(i, 3)) == entry.message
+
+    def test_get_entry(self, table_model):
+        """Test retrieving a LogEntry from the LogTableModel."""
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26.123",
+            level="INFO",
+            message="Test log entry",
+        )
+        table_model.add_entry(entry)
+        retrieved_entry = table_model.get_entry(0)
+        assert retrieved_entry == entry
+
+    def test_get_entry_out_of_bounds_returns_none(self, table_model):
+        """Test that retrieving an out-of-bounds index returns None."""
+        assert table_model.get_entry(0) is None
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26.123",
+            level="INFO",
+            message="Test log entry",
+        )
+        table_model.add_entry(entry)
+        assert table_model.get_entry(0) == entry
+        assert table_model.get_entry(1) is None
+
+    def test_clear_entries(self, sample_entries, table_model):
+        """Test clearing all entries from the LogTableModel."""
+        table_model.add_entries(sample_entries)
+        assert table_model.rowCount() == len(sample_entries)
+        table_model.clear_entries()
+        assert table_model.rowCount() == 0
+        assert table_model.get_all_entries() == []
+        assert table_model.columnCount() == 4
+
+    def test_get_all_entries(self, sample_entries, table_model):
+        """Test retrieving all entries from the LogTableModel."""
+        table_model.add_entries(sample_entries)
+        all_entries = table_model.get_all_entries()
+        assert all_entries == sample_entries
+
+
+class TestLogMetricsModel:
+    """Unit tests for the LogMetricsModel class."""
+
+    def test_initial_counts(self, metrics_model):
+        """Test that the initial counts for all severity levels are zero."""
+        for level in metrics_model.LEVELS:
+            assert metrics_model.get_count(level) == 0
+
+    def test_increment(self, metrics_model):
+        """Test incrementing counts for different severity levels."""
+        metrics_model.increment("INFO", 3)
+        metrics_model.increment("ERROR", 2)
+        assert metrics_model.get_count("INFO") == 3
+        assert metrics_model.get_count("ERROR") == 2
+        assert metrics_model.get_count("DEBUG") == 0
+        assert metrics_model.get_count("WARNING") == 0
+        assert metrics_model.get_count("TOTAL") == 5
+
+        assert metrics_model._metrics_items["INFO"][1].text() == "3"
+        assert metrics_model._metrics_items["ERROR"][1].text() == "2"
+        assert metrics_model._metrics_items["DEBUG"][1].text() == "0"
+
+    def test_increment_batch(self, sample_entries, metrics_model):
+        """Test batch incrementing counts for different severity levels."""
+        metrics_model.increment_batch(sample_entries)
+
+        assert metrics_model.get_count("INFO") == 2
+        assert metrics_model.get_count("WARNING") == 1
+        assert metrics_model.get_count("ERROR") == 1
+        assert metrics_model.get_count("TOTAL") == len(sample_entries)
+
+    def test_clear_metrics(self, sample_entries, metrics_model):
+        """Test clearing all counts in the LogMetricsModel."""
+        metrics_model.increment_batch(sample_entries)
+        assert metrics_model.get_count("TOTAL") == len(sample_entries)
+
+        metrics_model.clear_metrics()
+        assert metrics_model.get_count("TOTAL") == 0
+        for level in metrics_model.LEVELS:
+            assert metrics_model.get_count(level) == 0
+
+    def test_get_count(self, sample_entries, metrics_model):
+        """Test retrieving counts for different severity levels."""
+        metrics_model.increment_batch(sample_entries)
+
+        assert metrics_model.get_count("INFO") == 2
+        assert metrics_model.get_count("WARNING") == 1
+        assert metrics_model.get_count("ERROR") == 1
+        assert metrics_model.get_count("DEBUG") == 1
+        assert metrics_model.get_count("TOTAL") == len(sample_entries)
+
+    def test_get_count_for_nonexistent_level(self, metrics_model):
+        """Test that getting count for a nonexistent level returns 0."""
+        assert metrics_model.get_count("NONEXISTENT") == 0
+
+    def test_get_level_from_index(self, sample_entries, metrics_model):
+        """Test retrieving the severity level from a given index."""
+        metrics_model.increment_batch(sample_entries)
+        assert metrics_model.get_level_from_index(QModelIndex()) is None
+        for i, level in enumerate(metrics_model.LEVELS):
+            assert (
+                metrics_model.get_level_from_index(metrics_model.index(i, 0))
+                == level
+            )
+            assert (
+                metrics_model.get_level_from_index(metrics_model.index(i, 1))
+                == level
+            )
+
+
+class TestLogFilterModel:
+    """Unit tests for the LogFilterModel proxy class."""
+
+    def test_initial_state_accepts_all_rows(self, filter_model, sample_entries):
+        """Test that an unfiltered proxy model shows all source rows."""
+        assert filter_model.rowCount() == len(sample_entries)
+
+    def test_set_level_filter(self, filter_model, sample_entries):
+        """Test filtering rows by specific severity levels and resetting."""
+        filter_model.set_level_filter("INFO")
+        assert filter_model.rowCount() == 2
+
+        filter_model.set_level_filter("ERROR")
+        assert filter_model.rowCount() == 1
+        assert (
+            filter_model.data(filter_model.index(0, LogTableModel.COL_MSG))
+            == "Connection refused redis"
+        )
+
+        filter_model.set_level_filter("CRITICAL")
+        assert filter_model.rowCount() == 0
+
+        # Resetting with "TOTAL" or None should restore all rows
+        filter_model.set_level_filter("TOTAL")
+        assert filter_model.rowCount() == len(sample_entries)
+
+        filter_model.set_level_filter("WARNING")
+        assert filter_model.rowCount() == 1
+        filter_model.set_level_filter(None)
+        assert filter_model.rowCount() == len(sample_entries)
+
+    def test_set_text_filter_case_insensitive(
+        self, filter_model, sample_entries
+    ):
+        """Test case-insensitive text filtering across messages."""
+        # Matches "User login user=nicky" and "Cache miss for key 'cache:users:list:active'"
+        filter_model.set_text_filter("USER")
+        assert filter_model.rowCount() == 2
+
+        # Clearing text filter restores all rows
+        filter_model.set_text_filter("")
+        assert filter_model.rowCount() == len(sample_entries)
+
+    def test_set_text_filter_regex(self, filter_model):
+        """Test regular expression filtering across columns."""
+        # Regex alternation on Message column
+        filter_model.set_text_filter(r"redis|memory", use_regex=True)
+        assert filter_model.rowCount() == 2
+
+        # Regex matching on Timestamp column (10:00:00 and 10:00:01)
+        filter_model.set_text_filter(r"10:00:0[01]$", use_regex=True)
+        assert filter_model.rowCount() == 2
+
+    def test_set_text_filter_invalid_regex_falls_back_to_literal(
+        self, table_model, filter_model
+    ):
+        """Test that an incomplete/invalid regex does not crash and escapes literally."""
+        table_model.add_entry(
+            LogEntry(
+                timestamp="2024-06-01 10:00:05",
+                level="INFO",
+                message="Unclosed bracket [test in log",
+            )
+        )
+        # "[test" is an invalid regular expression (unclosed character class)
+        filter_model.set_text_filter("[test", use_regex=True)
+        assert filter_model.rowCount() == 1
+
+    def test_set_text_filter_literal_mode(self, table_model, filter_model):
+        """Test that use_regex=False escapes regex metacharacters."""
+        table_model.add_entry(
+            LogEntry(
+                timestamp="2024-06-01 10:00:05",
+                level="INFO",
+                message="Literal regex chars (a|b) .*",
+            )
+        )
+        # With use_regex=False, ".*" should only match the literal string ".*"
+        filter_model.set_text_filter(".*", use_regex=False)
+        assert filter_model.rowCount() == 1
+
+    def test_combined_level_and_text_filter(self, filter_model):
+        """Test that level filter and text filter work together (AND logic)."""
+        # Both rows 0 and 4 have level="INFO", but only row 4 mentions "Database"
+        filter_model.set_level_filter("INFO")
+        filter_model.set_text_filter("Database")
+        assert filter_model.rowCount() == 1
+        assert (
+            filter_model.data(filter_model.index(0, LogTableModel.COL_MSG))
+            == "Database replication lag exceeded critical threshold"
+        )
