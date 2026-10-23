@@ -9,14 +9,19 @@ from .model import (
     LogEntry,
     LogFilterModel,
     LogMetricsModel,
+    LogSeverity,
     LogTableModel,
 )
+from .reader import LogFileReaderThread, LogParser
 from .widget import LogViewerWidget
 
 __all__ = [
     "LogEntry",
+    "LogFileReaderThread",
     "LogFilterModel",
     "LogMetricsModel",
+    "LogParser",
+    "LogSeverity",
     "LogTableModel",
     "LogViewerWidget",
     "QtLogHandler",
