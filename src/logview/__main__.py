@@ -24,7 +24,7 @@ def run_app():
     viewer = LogViewerWidget()
     viewer.resize(1200, 800)
     worker = _LogSimulationWorker()
-    # worker.start_simulation()
+    worker.start_simulation()
     worker.log_signal.connect(viewer.handle_log)
     viewer.show()
     sys.exit(app.exec())

@@ -10,6 +10,7 @@ from PySide6.QtCore import (
     QRegularExpression,
     QSortFilterProxyModel,
     Qt,
+    Signal,
 )
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 
@@ -365,13 +366,18 @@ class LogMetricsModel(QStandardItemModel):
         "CRITICAL",
     ]
 
+    checked_levels_changed = Signal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._counts: dict[str, int] = {lvl: 0 for lvl in self.LEVELS}
         self._metrics_items: dict[str, tuple[QStandardItem, QStandardItem]] = {}
+        self._total_item: QStandardItem | None = None
+        self._updating_checks: bool = False
 
         self._init_rows()
+        self.itemChanged.connect(self._on_item_changed)
 
     def _init_rows(self):
         self.setColumnCount(2)
@@ -463,25 +469,103 @@ class LogMetricsModel(QStandardItemModel):
         return None
 
     def _add_level_row(self, lvl: str) -> None:
-        """Create and append a row for a standard or custom severity level."""
+        """Create a row for TOTAL (root) or a child severity level with a checkbox."""
         self._counts[lvl] = 0
         lvl_item = QStandardItem(lvl)
         lvl_item.setEditable(False)
+        lvl_item.setCheckable(True)
+        lvl_item.setCheckState(Qt.CheckState.Checked)
+
         count_item = QStandardItem("0")
         count_item.setEditable(False)
-        if lvl != "TOTAL":
-            fg_color = LogSeverity.get_color(lvl)
-            lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-            count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-        else:
+
+        if lvl == "TOTAL":
+            lvl_item.setAutoTristate(True)
             total_font = QFont()
             total_font.setBold(True)
             lvl_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
             count_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+
+            self.appendRow([lvl_item, count_item])
+            self._total_item = lvl_item
+        else:
+            fg_color = LogSeverity.get_color(lvl)
+            lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+            count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+
+            if self._total_item is not None:
+                self._total_item.appendRow([lvl_item, count_item])
+
+            else:
+                self.appendRow([lvl_item, count_item])
+
         lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
         count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-        self.appendRow([lvl_item, count_item])
         self._metrics_items[lvl] = (lvl_item, count_item)
+
+    def _on_item_changed(self, item: QStandardItem) -> None:
+        """Synchronize parent/child checkbox states and emit checked levels."""
+        if self._updating_checks or item.column() != 0:
+            return
+
+        lvl = item.data(Qt.ItemDataRole.UserRole)
+
+        if not lvl:
+            return
+
+        self._updating_checks = True
+
+        try:
+            if lvl == "TOTAL":
+                # User clicked TOTAL -> apply its state to all child levels
+                target_state = item.checkState()
+
+                if target_state == Qt.CheckState.PartiallyChecked:
+                    target_state = Qt.CheckState.Checked
+                    item.setCheckState(target_state)
+
+                for name, (child_item, _) in self._metrics_items.items():
+                    if name != "TOTAL":
+                        child_item.setCheckState(target_state)
+
+            else:
+                # User clicked a child level -> recalculate TOTAL tri-state
+                child_states = [
+                    child_item.checkState()
+                    for name, (child_item, _) in self._metrics_items.items()
+                    if name != "TOTAL"
+                ]
+
+                if self._total_item is not None and child_states:
+                    if all(s == Qt.CheckState.Checked for s in child_states):
+                        self._total_item.setCheckState(Qt.CheckState.Checked)
+                    elif all(
+                        s == Qt.CheckState.Unchecked for s in child_states
+                    ):
+                        self._total_item.setCheckState(Qt.CheckState.Unchecked)
+                    else:
+                        self._total_item.setCheckState(
+                            Qt.CheckState.PartiallyChecked
+                        )
+
+        finally:
+            self._updating_checks = False
+
+        self.checked_levels_changed.emit(self.get_checked_levels())
+
+    def get_checked_levels(self) -> set[str] | None:
+        """
+        Return the set of checked level names, or None if all levels are checked.
+        """
+        total_children = len(self._metrics_items) - 1
+        checked = {
+            name
+            for name, (item, _) in self._metrics_items.items()
+            if name != "TOTAL" and item.checkState() == Qt.CheckState.Checked
+        }
+        if len(checked) == total_children:
+            return None  # All levels enabled (no filtering needed)
+        return checked
 
 
 class LogFilterModel(QSortFilterProxyModel):
@@ -489,7 +573,7 @@ class LogFilterModel(QSortFilterProxyModel):
         super().__init__(parent)
         self._text_filter: str = ""
         self._use_regex: bool = True
-        self._level_filter: str | None = None
+        self._allowed_levels: set[str] | None = None
         self._compiled_regex = QRegularExpression(
             "", QRegularExpression.PatternOption.CaseInsensitiveOption
         )
@@ -539,15 +623,21 @@ class LogFilterModel(QSortFilterProxyModel):
 
         self.invalidate()
 
-    def set_level_filter(self, level: str | None):
-
-        if not level or level.upper() == "TOTAL":
-            level = None
-        if self._level_filter == level:
-            return  # No change
-
-        self._level_filter = level
+    def set_allowed_levels(self, levels: set[str] | None) -> None:
+        """
+        Filter rows to only the specified set of levels (or None to show all).
+        """
+        if self._allowed_levels == levels:
+            return
+        self._allowed_levels = set(levels) if levels is not None else None
         self.invalidate()
+
+    def set_level_filter(self, level: str | None) -> None:
+        """Single-level convenience filter (kept for backwards compatibility)."""
+        if not level or level.upper() == "TOTAL":
+            self.set_allowed_levels(None)
+        else:
+            self.set_allowed_levels({level.upper()})
 
     def filterAcceptsRow(
         self,
@@ -573,14 +663,15 @@ class LogFilterModel(QSortFilterProxyModel):
         if not model:
             return True
 
-        if self._level_filter:
+        # Check multi-level checkbox filter
+        if self._allowed_levels is not None:
             level_index: QModelIndex = model.index(
                 source_row, LogTableModel.COL_LVL, source_parent
             )
             level = str(
                 model.data(level_index, Qt.ItemDataRole.DisplayRole) or ""
             )
-            if level != self._level_filter:
+            if level not in self._allowed_levels:
                 return False
 
         # If no text filter is active, accept row

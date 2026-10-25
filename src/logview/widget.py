@@ -113,6 +113,8 @@ class LogViewerWidget(QWidget):
 
         # Left sidebar: Metrics tree
         self.level_tree = QTreeView(self)
+        self.level_tree.setDropIndicatorShown(False)
+        self.level_tree.setDragEnabled(False)
         self.level_tree.setModel(self.metrics_model)
         self.level_tree.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
         self.level_tree.setSelectionBehavior(
@@ -121,7 +123,8 @@ class LogViewerWidget(QWidget):
         self.level_tree.setSelectionMode(
             QTreeView.SelectionMode.SingleSelection
         )
-        self.level_tree.setRootIsDecorated(False)
+        self.level_tree.setRootIsDecorated(True)
+        self.level_tree.expandAll()
         self.level_tree.setToolTip(
             "Select a log level to filter the "
             "log entries displayed in the table."
@@ -187,13 +190,15 @@ class LogViewerWidget(QWidget):
         self.clear_btn.clicked.connect(self.clear_table)
         self.autoscroll_check.toggled.connect(self.set_auto_scroll)
         self.filter_edit.textChanged.connect(self.filter_text)
-        self.level_tree.clicked.connect(self._handle_sidebar_click)
         self.log_table.customContextMenuRequested.connect(
             self._create_context_menu
         )
         self.log_received.connect(self.handle_log)
         self.open_btn.clicked.connect(self._on_open_file_clicked)
         self.log_table.doubleClicked.connect(self._toggle_row_expansion)
+        self.metrics_model.checked_levels_changed.connect(
+            self._on_checked_levels_changed
+        )
 
     # =========================================================================
     # Incoming Logs
@@ -255,13 +260,20 @@ class LogViewerWidget(QWidget):
             self.filter_status_lbl.setText(f"Level Filter: {level}")
         self._update_status()
 
-    @Slot(QModelIndex)
-    def _handle_sidebar_click(self, index: QModelIndex):
-        """
-        Trigerred when a level is clicked in the sidebar."""
-        level = self.metrics_model.get_level_from_index(index)
-        if level:
-            self.filter_level(level)
+    @Slot(object)
+    def _on_checked_levels_changed(
+        self, allowed_levels: set[str] | None
+    ) -> None:
+        """Update table filter and status label when sidebar checkboxes change."""
+        self.filter_model.set_allowed_levels(allowed_levels)
+        if allowed_levels is None:
+            self.filter_status_lbl.setText("Level Filter: All")
+        elif not allowed_levels:
+            self.filter_status_lbl.setText("Level Filter: None")
+        else:
+            sorted_lvls = ", ".join(sorted(allowed_levels))
+            self.filter_status_lbl.setText(f"Level Filter: {sorted_lvls}")
+        self._update_status()
 
     # =========================================================================
     # Copy logs
