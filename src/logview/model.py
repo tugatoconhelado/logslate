@@ -2,6 +2,7 @@ import dataclasses
 import datetime
 import logging
 import re
+import traceback
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
@@ -150,15 +151,23 @@ class LogEntry:
 
         elif isinstance(obj, logging.LogRecord):
             # Format timestamp from LogRecord created timestamp if possible
-
             dt = datetime.datetime.fromtimestamp(obj.created, tz=datetime.UTC)
             ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             level = LogSeverity.normalize(obj.levelname)
             origin = obj.name
             msg = obj.getMessage()
 
+            if obj.exc_info and obj.exc_info[0] is not None:
+                tb_str: str = "".join(
+                    traceback.format_exception(*obj.exc_info)
+                ).rstrip()
+                msg = f"{msg}\n{tb_str}" if msg else tb_str
+
+            elif obj.exc_text:
+                msg = f"{msg}\n{obj.exc_text}" if msg else str(obj.exc_text)
+
             return cls(
-                timestamp=ts, level=level, origin=origin, message=msg, raw=obj
+                timestamp=ts, level=level, origin=origin, message=msg, raw=None
             )
 
         elif isinstance(obj, dict):
@@ -219,12 +228,14 @@ class LogTableModel(QAbstractTableModel):
     COL_ORIGIN = 2
     COL_MSG = 3
     MAX_DEFAULT_LINES = 1
+    DEFAULT_MAX_ENTRIES = 10_000
 
     HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, max_entries: int = DEFAULT_MAX_ENTRIES):
         super().__init__(parent)
 
+        self._max_entries: int = max(10, max_entries)
         self._entries: list[LogEntry] = []
         self._expanded_rows: set[int] = set()
 
@@ -326,24 +337,57 @@ class LogTableModel(QAbstractTableModel):
         self.add_entries([entry])
         return entry
 
-    def add_entries(self, entries: Sequence[LogEntry]) -> None:
+    def add_entries(self, entries: Sequence[LogEntry]) -> list[LogEntry]:
         """
         Batch append multiple LogEntry objects in a single transaction.
+
+        Evicts oldest entries if max_entries is exceeded and returns evicted items.
 
         Parameters
         ----------
         entries : Sequence[LogEntry]
             Sequence of LogEntry items to add in a single batch.
+
+        Returns
+        -------
+        list[LogEntry]
+            List of evicted LogEntry items if the model exceeded max_entries.
         """
         if not entries:
-            return
+            return []
 
+        evicted: list[LogEntry] = []
+
+        # Case 1: Incoming batch alone is larger than max_entries
+        if len(entries) >= self._max_entries:
+            evicted = list(self._entries) + list(entries[: -self._max_entries])
+            kept = list(entries[-self._max_entries :])
+            self.beginResetModel()
+            self._entries = kept
+            self._expanded_rows.clear()
+            self.endResetModel()
+            return evicted
+
+        # Case 2: Adding the batch exceeds max_entries
+        overflow = len(self._entries) + len(entries) - self._max_entries
+        if overflow > 0:
+            evicted = self._entries[:overflow]
+            self.beginRemoveRows(QModelIndex(), 0, overflow - 1)
+            del self._entries[:overflow]
+            if self._expanded_rows:
+                self._expanded_rows: set[int] = {
+                    r - overflow for r in self._expanded_rows if r >= overflow
+                }
+            self.endRemoveRows()
+
+        # Append the new batch
         start_row: int = len(self._entries)
         end_row: int = start_row + len(entries) - 1
 
         self.beginInsertRows(QModelIndex(), start_row, end_row)
         self._entries.extend(entries)
         self.endInsertRows()
+        return evicted
 
     def clear_entries(self):
         """Clear all log rows from the model."""
@@ -521,6 +565,19 @@ class LogMetricsModel(QStandardItemModel):
 
         for lvl, count in batch_counts.items():
             self.increment(lvl, count)
+
+    def decrement_batch(self, entries: Sequence[LogEntry]) -> None:
+        """Decrement metrics for a batch of evicted LogEntry objects."""
+        if not entries:
+            return
+
+        batch_counts: dict[str, int] = {}
+        for entry in entries:
+            lvl = LogSeverity.normalize(entry.level)
+            batch_counts[lvl] = batch_counts.get(lvl, 0) + 1
+
+        for lvl, count in batch_counts.items():
+            self.increment(lvl, -count)
 
     def clear_metrics(self):
         """Reset all severity metrics to zero."""

@@ -44,7 +44,9 @@ class LogViewerWidget(QWidget):
     file_load_completed = Signal(int)
     file_load_error = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, max_entries: int = 50_000
+    ) -> None:
         super().__init__(parent)
 
         self._reader_thread: LogFileReaderThread | None = None
@@ -61,7 +63,7 @@ class LogViewerWidget(QWidget):
         self._filter_timer.setInterval(150)  # Debounce filter input
         self._filter_timer.timeout.connect(self._apply_text_filter)
 
-        self.table_model = LogTableModel(self)
+        self.table_model = LogTableModel(self, max_entries=max_entries)
         self.metrics_model = LogMetricsModel(self)
         self.filter_model = LogFilterModel(self)
         self.filter_model.setSourceModel(self.table_model)
@@ -235,10 +237,12 @@ class LogViewerWidget(QWidget):
         batch = self._pending_logs[:]
         self._pending_logs.clear()
 
-        self.table_model.add_entries(batch)
+        evicted: list[LogEntry] = self.table_model.add_entries(batch)
         self.metrics_model.increment_batch(batch)
-        self._update_status()
+        if evicted:
+            self.metrics_model.decrement_batch(evicted)
 
+        self._update_status()
         if self._auto_scroll:
             self.log_table.scrollToBottom()
 
@@ -464,8 +468,10 @@ class LogViewerWidget(QWidget):
     @Slot(list)
     def _on_file_chunk_ready(self, entries: list[LogEntry]) -> None:
         """Handle incoming batch of parsed LogEntry items from the reader thread."""
-        self.table_model.add_entries(entries)
+        evicted: list[LogEntry] = self.table_model.add_entries(entries)
         self.metrics_model.increment_batch(entries)
+        if evicted:
+            self.metrics_model.decrement_batch(evicted)
         self._update_status()
         if self._auto_scroll:
             self.log_table.scrollToBottom()

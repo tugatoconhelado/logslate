@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import random
+import tracemalloc
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -88,6 +89,7 @@ class _LogSimulationWorker(QObject):
             Parent QObject, by default None.
         """
         super().__init__(parent)
+        tracemalloc.start()
         self._timer: QTimer | None = None
         self._counter: int = 0
 
@@ -147,3 +149,25 @@ class _LogSimulationWorker(QObject):
                 self.logger.log(aliases[level], msg)
             else:
                 self.logger.log(getattr(logging, level, 10), msg)
+
+            error_chance = 70
+            roll = random.randint(1, 100)
+            if roll <= error_chance:
+                local_work_buffer = bytearray(1_024 * 1_024)  # 1 MB
+                try:
+                    a = 1 / 0
+                except ZeroDivisionError:
+                    self.logger.exception(
+                        "Worker failed while processing %d bytes",
+                        len(local_work_buffer),
+                    )
+
+        if self._counter % 100 == 0:
+            current_bytes, peak_bytes = tracemalloc.get_traced_memory()
+            print(
+                f"Python RAM: {current_bytes / (1024 * 1024):.1f} MB (Peak: {peak_bytes / (1024 * 1024):.1f} MB)"
+            )
+
+        # if self._counter == 100:
+        #     self.logger.info("Simulation reached 100 log events, stopping.")
+        #     self.stop_simulation()
