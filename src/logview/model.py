@@ -1,6 +1,7 @@
 import dataclasses
 import datetime
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
@@ -8,7 +9,6 @@ from PySide6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
     QPersistentModelIndex,
-    QRegularExpression,
     QSortFilterProxyModel,
     Qt,
     Signal,
@@ -651,9 +651,7 @@ class LogFilterModel(QSortFilterProxyModel):
         self._text_filter: str = ""
         self._use_regex: bool = True
         self._allowed_levels: set[str] | None = None
-        self._compiled_regex = QRegularExpression(
-            "", QRegularExpression.PatternOption.CaseInsensitiveOption
-        )
+        self._compiled_regex: re.Pattern[str] | None = None
 
     def set_text_filter(self, text: str, use_regex: bool = True):
         """
@@ -669,34 +667,22 @@ class LogFilterModel(QSortFilterProxyModel):
         if self._text_filter == text and self._use_regex == use_regex:
             return  # No change
 
-        self._text_filter = text
-        self._use_regex = use_regex
+        self._text_filter: str = text
+        self._use_regex: bool = use_regex
 
-        if use_regex and text:
-            rx = QRegularExpression(
-                text, QRegularExpression.PatternOption.CaseInsensitiveOption
-            )
+        if not text:
+            self._compiled_regex = None
 
-            # If the user typed an incomplete/invalid regex, fall back to literal
-            if rx.isValid():
-                self._compiled_regex = rx
-
-            else:
-                self._compiled_regex = QRegularExpression(
-                    QRegularExpression.escape(text),
-                    QRegularExpression.PatternOption.CaseInsensitiveOption,
+        elif use_regex:
+            try:
+                self._compiled_regex = re.compile(text, re.IGNORECASE)
+            except re.error:
+                # Fallback to literal match if regex is incomplete or invalid
+                self._compiled_regex = re.compile(
+                    re.escape(text), re.IGNORECASE
                 )
-
-        elif text:
-            self._compiled_regex = QRegularExpression(
-                QRegularExpression.escape(text),
-                QRegularExpression.PatternOption.CaseInsensitiveOption,
-            )
-
         else:
-            self._compiled_regex = QRegularExpression(
-                "", QRegularExpression.PatternOption.CaseInsensitiveOption
-            )
+            self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
 
         self.invalidate()
 
@@ -757,9 +743,12 @@ class LogFilterModel(QSortFilterProxyModel):
             return True
 
         rx = self._compiled_regex
-        return (
-            rx.match(entry.message).hasMatch()
-            or rx.match(entry.origin).hasMatch()
-            or rx.match(entry.timestamp).hasMatch()
-            or rx.match(entry.level).hasMatch()
+        if rx is None:
+            return True
+
+        return bool(
+            rx.search(entry.message)
+            or rx.search(entry.origin)
+            or rx.search(entry.timestamp)
+            or rx.search(entry.level)
         )
