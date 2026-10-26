@@ -102,7 +102,7 @@ class _LogSimulationWorker(QObject):
         log_format = logging.Formatter("%(name)s - %(levelname)s - %(message)s")
         console_handler.setFormatter(log_format)
         self.qt_handler.setFormatter(log_format)
-        self.logger.addHandler(console_handler)
+        # self.logger.addHandler(console_handler)
         self.logger.addHandler(self.qt_handler)
         self.logger.info(
             "This shows on console, but isn't written to errors.log."
@@ -115,7 +115,7 @@ class _LogSimulationWorker(QObject):
         logging.addLevelName(25, "SUCCESS")
         logging.addLevelName(8, "QUEST")
 
-    def start_simulation(self, interval_ms: int = 400) -> None:
+    def start_simulation(self, interval_ms: int = 10) -> None:
         """
         Start generating simulation log events on a timer.
 
@@ -135,15 +135,15 @@ class _LogSimulationWorker(QObject):
 
     def _get_random_log(self) -> None:
         """Generate a random log record dict for simulation purposes."""
-        self._counter += 1
-        level, msg = random.choice(SAMPLE_EVENTS)
         aliases = {
             "TRACE": 5,
             "QUEST": 8,
             "SUCCESS": 25,
         }
-        if level in ["TRACE", "QUEST", "SUCCESS"]:
-            level = aliases[level]
-            self.logger.log(level, msg)
-        else:
-            self.logger.log(getattr(logging, level, 10), msg)
+        for _ in range(50):
+            self._counter += 1
+            level, msg = random.choice(SAMPLE_EVENTS)
+            if level in aliases:
+                self.logger.log(aliases[level], msg)
+            else:
+                self.logger.log(getattr(logging, level, 10), msg)

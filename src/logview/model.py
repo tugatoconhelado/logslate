@@ -513,8 +513,14 @@ class LogMetricsModel(QStandardItemModel):
         """
         if not entries:
             return
+
+        batch_counts: dict[str, int] = {}
         for entry in entries:
-            self.increment(entry.level, 1)
+            lvl = LogSeverity.normalize(entry.level)
+            batch_counts[lvl] = batch_counts.get(lvl, 0) + 1
+
+        for lvl, count in batch_counts.items():
+            self.increment(lvl, count)
 
     def clear_metrics(self):
         """Reset all severity metrics to zero."""

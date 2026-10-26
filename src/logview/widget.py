@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QModelIndex, Qt, Signal, Slot
+from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QClipboard,
@@ -49,6 +49,13 @@ class LogViewerWidget(QWidget):
 
         self._reader_thread: LogFileReaderThread | None = None
         self._auto_scroll: bool = True
+        self._pending_logs: list[LogEntry] = []
+
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(16)  # Around 60 fps ui coalescing
+        self._flush_timer.timeout.connect(self.flush_pending_logs)
+
         self.table_model = LogTableModel(self)
         self.metrics_model = LogMetricsModel(self)
         self.filter_model = LogFilterModel(self)
@@ -208,9 +215,23 @@ class LogViewerWidget(QWidget):
     # =========================================================================
 
     def handle_log(self, log_record: dict) -> None:
-        """Handle a new log record and update the table model."""
-        entry = self.table_model.add_entry(log_record)
-        self.metrics_model.increment(entry.level)
+        """Buffer an incoming log record and schedule a batched UI flush."""
+        entry: LogEntry = LogEntry.from_object(log_record)
+        self._pending_logs.append(entry)
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    @Slot()
+    def flush_pending_logs(self) -> None:
+        """Flush all buffered incoming logs to the table and metrics models."""
+        if not self._pending_logs:
+            return
+
+        batch = self._pending_logs[:]
+        self._pending_logs.clear()
+
+        self.table_model.add_entries(batch)
+        self.metrics_model.increment_batch(batch)
         self._update_status()
 
         if self._auto_scroll:
@@ -234,6 +255,8 @@ class LogViewerWidget(QWidget):
     @Slot()
     def clear_table(self):
         """Clear all log entries from the table and reset metrics."""
+        self._flush_timer.stop()
+        self._pending_logs.clear()
         self.table_model.clear_entries()
         self.metrics_model.clear_metrics()
         self._update_status()
@@ -358,6 +381,7 @@ class LogViewerWidget(QWidget):
     # =========================================================================
     # Row expansion
     # =========================================================================
+
     @Slot(QModelIndex)
     def _toggle_row_expansion(self, proxy_index: QModelIndex) -> None:
         """Toggle a multiline log row between full message and single-line summary."""
