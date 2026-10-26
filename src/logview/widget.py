@@ -14,7 +14,6 @@ from PySide6.QtGui import (
     QFont,
     QFontDatabase,
     QGuiApplication,
-    QStandardItem,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -151,17 +150,21 @@ class LogViewerWidget(QWidget):
         self.log_table.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
-        self.log_table.verticalHeader().setVisible(False)
-        self.log_table.verticalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents
-        )
+        v_header = self.log_table.verticalHeader()
+        v_header.setVisible(False)
+        v_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        v_header.setDefaultSectionSize(24)
         self.log_table.horizontalHeader().setHighlightSections(False)
 
         header = self.log_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+
+        self.log_table.setColumnWidth(0, 175)
+        self.log_table.setColumnWidth(1, 90)
+        self.log_table.setColumnWidth(2, 140)
 
         font: QFont = QFontDatabase.systemFont(
             QFontDatabase.SystemFont.FixedFont
@@ -249,15 +252,6 @@ class LogViewerWidget(QWidget):
     @Slot(str)
     def filter_text(self, text: str) -> None:
         self.filter_model.set_text_filter(text, use_regex=True)
-        self._update_status()
-
-    def filter_level(self, level: str):
-        if not level or level.upper() == "TOTAL":
-            self.filter_model.set_level_filter(None)
-            self.filter_status_lbl.setText("Level Filter: All")
-        else:
-            self.filter_model.set_level_filter(level)
-            self.filter_status_lbl.setText(f"Level Filter: {level}")
         self._update_status()
 
     @Slot(object)
@@ -371,27 +365,16 @@ class LogViewerWidget(QWidget):
             return
 
         source_index: QModelIndex = self.filter_model.mapToSource(proxy_index)
-        msg_item: QStandardItem = self.table_model.item(
-            source_index.row(), LogTableModel.COL_MSG
-        )
-        if not msg_item:
-            return
+        source_row: int = source_index.row()
+        entry = self.table_model.get_entry(source_row)
+        if not entry or "\n" not in entry.message:
+            return  # Single line, nothing to collapse/expand
 
-        full_msg: str = msg_item.data(Qt.ItemDataRole.UserRole) or ""
-        if "\n" not in full_msg:
-            return  # Single-line log, nothing to collapse/expand
-
-        current_display: str = msg_item.text()
-
-        if current_display != full_msg:
-            # Currently in preview or 1-line collapsed state -> expand
-            msg_item.setText(full_msg)
-
+        is_expanded = self.table_model.toggle_expansion(source_row)
+        if is_expanded:
+            self.log_table.resizeRowToContents(proxy_index.row())
         else:
-            # Currently fully expanded -> collapse to 1 line!
-            msg_item.setText(
-                LogTableModel.format_preview(full_msg, max_lines=1)
-            )
+            self.log_table.setRowHeight(proxy_index.row(), 24)
 
     # =========================================================================
     # File handling

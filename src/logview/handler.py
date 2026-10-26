@@ -116,7 +116,7 @@ class QtLogHandler(logging.Handler):
             if hasattr(self._target, "emit") and callable(
                 getattr(self._target, "emit")
             ):
-                getattr(self._target, "emit")(record)  # type: ignore
+                getattr(self._target, "emit")(record)
             elif callable(self._target):
                 self._target(record)  # type: ignore
         except Exception:  # noqa: BLE001

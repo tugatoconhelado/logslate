@@ -4,7 +4,7 @@ Unit tests for the logview.model module.
 
 import logging
 
-from PySide6.QtCore import QModelIndex
+from PySide6.QtCore import QModelIndex, Qt
 
 from logview.model import (
     LogEntry,
@@ -180,19 +180,26 @@ class TestLogMetricsModel:
         """Test that getting count for a nonexistent level returns 0."""
         assert metrics_model.get_count("NONEXISTENT") == 0
 
-    def test_get_level_from_index(self, sample_entries, metrics_model):
-        """Test retrieving the severity level from a given index."""
-        metrics_model.increment_batch(sample_entries)
-        assert metrics_model.get_level_from_index(QModelIndex()) is None
-        for i, level in enumerate(metrics_model.LEVELS):
-            assert (
-                metrics_model.get_level_from_index(metrics_model.index(i, 0))
-                == level
-            )
-            assert (
-                metrics_model.get_level_from_index(metrics_model.index(i, 1))
-                == level
-            )
+    def test_checkbox_filtering_and_tristate(self, metrics_model):
+        """Test unchecking a child level updates TOTAL to PartiallyChecked."""
+        # Initially all levels are checked -> get_checked_levels() returns None
+        assert metrics_model.get_checked_levels() is None
+
+        # Uncheck DEBUG
+        debug_item, _ = metrics_model._metrics_items["DEBUG"]
+        debug_item.setCheckState(Qt.CheckState.Unchecked)
+        checked = metrics_model.get_checked_levels()
+        assert checked is not None
+        assert "DEBUG" not in checked
+        assert "INFO" in checked
+
+        # TOTAL should now be PartiallyChecked
+        total_item, _ = metrics_model._metrics_items["TOTAL"]
+        assert total_item.checkState() == Qt.CheckState.PartiallyChecked
+
+        # Unchecking TOTAL should uncheck all children
+        total_item.setCheckState(Qt.CheckState.Unchecked)
+        assert metrics_model.get_checked_levels() == set()
 
 
 class TestLogFilterModel:

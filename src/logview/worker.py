@@ -2,26 +2,25 @@ from __future__ import annotations
 
 import logging
 import random
-from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QTimer, Signal, SignalInstance
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from .handler import QtLogHandler
-from .model import LogSeverity
 
 # Example log pool
 SAMPLE_EVENTS: list[tuple[str, str]] = [
     (
         "INFO",
-        "Database pool initialized successfully (max_connections=50)",
+        "Database pool initialized successfully (max_connections=50)" * 10,
     ),
     (
         "INFO",
-        "HTTP GET /api/v1/metrics - 200 OK - 14.2ms",
+        "HTTP GET /api/v1/metrics - 200 OK - 14.2ms" * 10,
     ),
     (
         "DEBUG",
-        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;"
+        * 10,
     ),
     (
         "WARNING",

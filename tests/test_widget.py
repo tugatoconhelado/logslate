@@ -53,23 +53,21 @@ class TestLogViewerWidget:
         assert viewer.filter_model.rowCount() == 5
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
-    def test_sidebar_click_filters_by_level(self, viewer, sample_entries):
-        """Test clicking a level in the sidebar filters the table and updates labels."""
+    def test_sidebar_checkbox_filters_by_level(self, viewer, sample_entries):
+        """Test unchecking levels in the sidebar filters the table and updates labels."""
         for entry in sample_entries:
             viewer.handle_log(entry)
 
-        # Find row index for "ERROR" in LogMetricsModel.LEVELS
-        error_row = LogMetricsModel.LEVELS.index("ERROR")
-        error_index = viewer.metrics_model.index(error_row, 0)
+        # Uncheck INFO (2 entries in sample_entries are INFO)
+        info_item, _ = viewer.metrics_model._metrics_items["INFO"]
+        info_item.setCheckState(Qt.CheckState.Unchecked)
+        assert viewer.filter_model.rowCount() == 3
+        assert viewer.status_lbl.text() == "Showing 3 of 5 logs"
+        assert "INFO" not in viewer.filter_status_lbl.text()
 
-        viewer._handle_sidebar_click(error_index)
-        assert viewer.filter_model.rowCount() == 1
-        assert viewer.filter_status_lbl.text() == "Level Filter: ERROR"
-        assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
-
-        # Click "TOTAL" (row 0) to reset level filter
-        total_index = viewer.metrics_model.index(0, 0)
-        viewer._handle_sidebar_click(total_index)
+        # Re-check TOTAL to restore all levels
+        total_item, _ = viewer.metrics_model._metrics_items["TOTAL"]
+        total_item.setCheckState(Qt.CheckState.Checked)
         assert viewer.filter_model.rowCount() == 5
         assert viewer.filter_status_lbl.text() == "Level Filter: All"
         assert viewer.status_lbl.text() == "Showing all 5 logs"

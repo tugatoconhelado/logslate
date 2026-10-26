@@ -1,10 +1,11 @@
 import dataclasses
 import datetime
-import enum
 import logging
-from typing import Any, ClassVar, Sequence
+from collections.abc import Sequence
+from typing import Any, ClassVar
 
 from PySide6.QtCore import (
+    QAbstractTableModel,
     QModelIndex,
     QPersistentModelIndex,
     QRegularExpression,
@@ -205,34 +206,118 @@ class LogEntry:
         )
 
 
-class LogTableModel(QStandardItemModel):
+class LogTableModel(QAbstractTableModel):
     """
-    QStandardItemModel backing the QTableView.
+    Virtual QAbstracTableModel backing the QTableView.
 
-    Manages 4 columns (Timestamp, Level, Origin, Message) and applies severity
-    color anchors (BackgroundRole & ForegroundRole) to every cell in a row.
+    Stores only LogEntry dataclasses in memory and computes cell data lazily
+    on demand for visible rows.
     """
 
     COL_TS = 0
     COL_LVL = 1
     COL_ORIGIN = 2
     COL_MSG = 3
-    MAX_DEFAULT_LINES = 8
+    MAX_DEFAULT_LINES = 1
 
     HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setColumnCount(len(self.HEADERS))
-        self.setHorizontalHeaderLabels(self.HEADERS)
 
-        self._entries: list = []
+        self._entries: list[LogEntry] = []
+        self._expanded_rows: set[int] = set()
+
+        self._bold_font = QFont()
+        self._bold_font.setBold(True)
+
+    # =========================================================================
+    # QAbstracTableModel overrides
+    # =========================================================================
+
+    def rowCount(
+        self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()
+    ) -> int:
+        if parent.isValid():
+            return 0
+
+        return len(self._entries)
+
+    def columnCount(
+        self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self.HEADERS)
+
+    def headerData(
+        self,
+        section: int,
+        orientation: Qt.Orientation,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if (
+            orientation == Qt.Orientation.Horizontal
+            and role == Qt.ItemDataRole.DisplayRole
+            and 0 <= section < len(self.HEADERS)
+        ):
+            return self.HEADERS[section]
+        return None
+
+    def data(
+        self,
+        index: QModelIndex | QPersistentModelIndex,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid():
+            return None
+
+        row: int = index.row()
+        if not (0 <= row < len(self._entries)):
+            return None
+
+        entry: LogEntry = self._entries[row]
+        col: int = index.column()
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            if col == self.COL_TS:
+                return entry.timestamp
+            if col == self.COL_LVL:
+                return entry.level
+            if col == self.COL_ORIGIN:
+                return entry.origin
+            if col == self.COL_MSG:
+                if row in self._expanded_rows:
+                    return entry.message
+                return self.format_preview(entry.message)
+
+        elif role == Qt.ItemDataRole.UserRole:
+            if col == self.COL_TS:
+                return entry.timestamp
+            if col == self.COL_LVL:
+                return entry.level
+            if col == self.COL_ORIGIN:
+                return entry.origin
+            if col == self.COL_MSG:
+                return entry.message
+
+        elif role == Qt.ItemDataRole.ForegroundRole:
+            return LogSeverity.get_color(entry.level)
+
+        elif role == Qt.ItemDataRole.FontRole and col == self.COL_LVL:
+            return self._bold_font
+
+        return None
+
+    # =========================================================================
+    # Adding entries
+    # =========================================================================
 
     def add_entry(self, log) -> LogEntry:
         """
         Append a single LogEntry row to the model.
 
-        Parameters
+        Returns
         ----------
         entry : LogEntry
             LogEntry instance to insert.
@@ -240,6 +325,64 @@ class LogTableModel(QStandardItemModel):
         entry = LogEntry.from_object(log)
         self.add_entries([entry])
         return entry
+
+    def add_entries(self, entries: Sequence[LogEntry]) -> None:
+        """
+        Batch append multiple LogEntry objects in a single transaction.
+
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Sequence of LogEntry items to add in a single batch.
+        """
+        if not entries:
+            return
+
+        start_row: int = len(self._entries)
+        end_row: int = start_row + len(entries) - 1
+
+        self.beginInsertRows(QModelIndex(), start_row, end_row)
+        self._entries.extend(entries)
+        self.endInsertRows()
+
+    def clear_entries(self):
+        """Clear all log rows from the model."""
+        if not self._entries:
+            return
+        self.beginResetModel()
+        self._entries.clear()
+        self._expanded_rows.clear()
+        self.endResetModel()
+
+    # =========================================================================
+    # Formatting preview and expansion
+    # =========================================================================
+
+    def toggle_expansion(self, row: int) -> bool:
+        """
+        Toggle multiline expansion state for a source row.
+
+        Parameters
+        ----------
+        row : int
+            The row index to toggle expansion for.
+
+        Returns
+        -------
+        bool
+            True if the row is now expanded, False if collapsed.
+        """
+        if row in self._expanded_rows:
+            self._expanded_rows.remove(row)
+            expanded = False
+        else:
+            self._expanded_rows.add(row)
+            expanded = True
+        msg_index = self.index(row, self.COL_MSG)
+        self.dataChanged.emit(
+            msg_index, msg_index, [Qt.ItemDataRole.DisplayRole]
+        )
+        return expanded
 
     @classmethod
     def format_preview(cls, message: str, max_lines: int | None = None) -> str:
@@ -270,59 +413,9 @@ class LogTableModel(QStandardItemModel):
             return f"{shown}   [+{hidden} lines]"
         return f"{shown}\n... [+{hidden} more lines — double-click to expand]"
 
-    def add_entries(self, entries: Sequence[LogEntry]) -> None:
-        """
-        Batch append multiple LogEntry objects for high-performance file loading.
-
-        Parameters
-        ----------
-        entries : Sequence[LogEntry]
-            Sequence of LogEntry items to add in a single batch.
-        """
-        if not entries:
-            return
-
-        rows: list[list[QStandardItem]] = []
-        for entry in entries:
-            self._entries.append(entry)
-            fg_color = LogSeverity.get_color(entry.level)
-
-            # Column 0: Timestamp
-            item_ts = QStandardItem(entry.timestamp)
-            item_ts.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
-            item_ts.setData(entry.timestamp, Qt.ItemDataRole.UserRole)
-            item_ts.setEditable(False)
-
-            # Column 1: Level
-            item_lvl = QStandardItem(entry.level)
-            item_lvl.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
-            item_lvl.setData(entry.level, Qt.ItemDataRole.UserRole)
-            lvl_font = QFont()
-            lvl_font.setBold(True)
-            item_lvl.setData(lvl_font, Qt.ItemDataRole.FontRole)
-            item_lvl.setEditable(False)
-
-            item_origin = QStandardItem(entry.origin)
-            item_origin.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
-            item_origin.setData(entry.origin, Qt.ItemDataRole.UserRole)
-            item_origin.setEditable(False)
-
-            # Column 3: Message
-            item_msg = QStandardItem(self.format_preview(entry.message))
-            item_msg.setData(fg_color, Qt.ItemDataRole.ForegroundRole)
-            item_msg.setData(entry.message, Qt.ItemDataRole.UserRole)
-            item_msg.setEditable(False)
-
-            rows.append([item_ts, item_lvl, item_origin, item_msg])
-
-        for row in rows:
-            self.appendRow(row)
-
-    def clear_entries(self):
-        """Clear all log rows from the model and reset header labels."""
-        self.removeRows(0, self.rowCount())
-        self._entries.clear()
-        self.setHorizontalHeaderLabels(self.HEADERS)
+    # =========================================================================
+    # Fetching entries
+    # =========================================================================
 
     def get_entry(self, row: int) -> LogEntry | None:
         """
@@ -445,28 +538,6 @@ class LogMetricsModel(QStandardItemModel):
             Current integer count.
         """
         return self._counts.get(severity.upper(), 0)
-
-    def get_level_from_index(self, index: QModelIndex) -> str | None:
-        """
-        Get the log level from the given index.
-
-        Parameters
-        ----------
-        index : QModelIndex
-            The index to retrieve the log level from.
-
-        Returns
-        -------
-        str | None
-            The log level corresponding to the index, or None if invalid.
-        """
-        if not index.isValid():
-            return None
-
-        level_item = self.itemFromIndex(index.siblingAtColumn(0))
-        if level_item:
-            return level_item.data(Qt.ItemDataRole.UserRole)
-        return None
 
     def _add_level_row(self, lvl: str) -> None:
         """Create a row for TOTAL (root) or a child severity level with a checkbox."""
@@ -663,24 +734,26 @@ class LogFilterModel(QSortFilterProxyModel):
         if not model:
             return True
 
-        # Check multi-level checkbox filter
-        if self._allowed_levels is not None:
-            level_index: QModelIndex = model.index(
-                source_row, LogTableModel.COL_LVL, source_parent
-            )
-            level = str(
-                model.data(level_index, Qt.ItemDataRole.DisplayRole) or ""
-            )
-            if level not in self._allowed_levels:
-                return False
+        if not isinstance(model, LogTableModel):
+            return True  # Fallback for unexpected source model types
 
-        # If no text filter is active, accept row
+        entry = model.get_entry(source_row)
+        if entry is None:
+            return False
+
+        if (
+            self._allowed_levels is not None
+            and entry.level not in self._allowed_levels
+        ):
+            return False
+
         if not self._text_filter:
             return True
 
-        for col in range(model.columnCount()):
-            index = model.index(source_row, col, source_parent)
-            text = str(model.data(index, Qt.ItemDataRole.UserRole) or "")
-            if text and self._compiled_regex.match(text).hasMatch():
-                return True
-        return False
+        rx = self._compiled_regex
+        return (
+            rx.match(entry.message).hasMatch()
+            or rx.match(entry.origin).hasMatch()
+            or rx.match(entry.timestamp).hasMatch()
+            or rx.match(entry.level).hasMatch()
+        )
