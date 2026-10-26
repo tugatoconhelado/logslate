@@ -4,9 +4,11 @@ import logging
 import random
 import tracemalloc
 
+import loguru
+from loguru import logger as loguru_logger
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .handler import QtLogHandler
+from .handler import QtLogHandler, QtLoguruSink
 
 # Example log pool
 SAMPLE_EVENTS: list[tuple[str, str]] = [
@@ -79,7 +81,9 @@ class _LogSimulationWorker(QObject):
 
     log_signal = Signal(object)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self, parent: QObject | None = None, use_loguru: bool = False
+    ) -> None:
         """
         Initialize the simulation worker.
 
@@ -89,33 +93,44 @@ class _LogSimulationWorker(QObject):
             Parent QObject, by default None.
         """
         super().__init__(parent)
-        tracemalloc.start()
+        self._use_loguru: bool = use_loguru
         self._timer: QTimer | None = None
         self._counter: int = 0
 
-        self.qt_handler = QtLogHandler(self.log_signal)
+        tracemalloc.start()
 
-        self.logger = logging.getLogger(__name__)
-        self.logger.setLevel(1)
+        if self._use_loguru:
+            loguru_logger.remove()
+            try:
+                loguru_logger.level("QUEST", no=8)
+            except TypeError:
+                pass
+            loguru_logger.add(QtLoguruSink(self.log_signal), level=1)
+        else:
+            self.qt_handler = QtLogHandler(self.log_signal)
+            self.logger = logging.getLogger(__name__)
+            self.logger.setLevel(1)
+            self.logger.addHandler(self.qt_handler)
 
-        console_handler = logging.StreamHandler()
-        console_handler.setLevel(logging.INFO)
+            console_handler = logging.StreamHandler()
+            console_handler.setLevel(logging.INFO)
 
-        log_format = logging.Formatter("%(name)s - %(levelname)s - %(message)s")
-        console_handler.setFormatter(log_format)
-        self.qt_handler.setFormatter(log_format)
-        # self.logger.addHandler(console_handler)
-        self.logger.addHandler(self.qt_handler)
-        self.logger.info(
-            "This shows on console, but isn't written to errors.log."
-        )
-        self.logger.error(
-            "This output fires on BOTH the console and gets saved to file."
-        )
+            log_format = logging.Formatter(
+                "%(name)s - %(levelname)s - %(message)s"
+            )
+            console_handler.setFormatter(log_format)
+            self.qt_handler.setFormatter(log_format)
+            # self.logger.addHandler(console_handler)
+            self.logger.info(
+                "This shows on console, but isn't written to errors.log."
+            )
+            self.logger.error(
+                "This output fires on BOTH the console and gets saved to file."
+            )
 
-        logging.addLevelName(5, "TRACE")
-        logging.addLevelName(25, "SUCCESS")
-        logging.addLevelName(8, "QUEST")
+            logging.addLevelName(5, "TRACE")
+            logging.addLevelName(25, "SUCCESS")
+            logging.addLevelName(8, "QUEST")
 
     def start_simulation(self, interval_ms: int = 10) -> None:
         """
@@ -145,22 +160,30 @@ class _LogSimulationWorker(QObject):
         for _ in range(50):
             self._counter += 1
             level, msg = random.choice(SAMPLE_EVENTS)
-            if level in aliases:
-                self.logger.log(aliases[level], msg)
+
+            if self._use_loguru:
+                loguru_logger.log(level, msg)
             else:
-                self.logger.log(getattr(logging, level, 10), msg)
+                if level in aliases:
+                    self.logger.log(aliases[level], msg)
+                else:
+                    self.logger.log(getattr(logging, level, 10), msg)
 
             error_chance = 70
-            roll = random.randint(1, 100)
-            if roll <= error_chance:
+            if random.randint(1, 100) <= error_chance:
                 local_work_buffer = bytearray(1_024 * 1_024)  # 1 MB
                 try:
-                    a = 1 / 0
+                    _ = 1 / 0
                 except ZeroDivisionError:
-                    self.logger.exception(
-                        "Worker failed while processing %d bytes",
-                        len(local_work_buffer),
-                    )
+                    if self._use_loguru:
+                        loguru_logger.exception(
+                            f"Loguru logger: Worker failed while processing {len(local_work_buffer)} bytes",
+                        )
+                    else:
+                        self.logger.exception(
+                            "Standard logging: Worker failed while processing %d bytes",
+                            len(local_work_buffer),
+                        )
 
         if self._counter % 100 == 0:
             current_bytes, peak_bytes = tracemalloc.get_traced_memory()

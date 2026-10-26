@@ -2,6 +2,7 @@ import dataclasses
 import datetime
 import logging
 import re
+import trace
 import traceback
 from collections.abc import Sequence
 from typing import Any, ClassVar
@@ -148,6 +149,29 @@ class LogEntry:
 
         if isinstance(obj, cls):
             return obj
+
+        elif hasattr(obj, "record") and isinstance(obj.record, dict):
+            # Loguru Message object is just a string with a record attribute
+            # see https://loguru.readthedocs.io/en/stable/api/logger.html
+            rec = obj.record
+            dt = rec["time"].astimezone(datetime.UTC)
+            ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            level = LogSeverity.normalize(rec["level"].name)
+            origin = str(rec.get("name") or "")
+            msg = str(rec.get("message") or "")
+
+            exc = rec.get("exception")
+            if exc and exc.type is not None:
+                tb_str: str = "".join(
+                    traceback.format_exception(
+                        exc.type, exc.value, exc.traceback
+                    )
+                ).rstrip()
+                msg = f"{msg}\n{tb_str}" if msg else tb_str
+
+            return cls(
+                timestamp=ts, level=level, origin=origin, message=msg, raw=None
+            )
 
         elif isinstance(obj, logging.LogRecord):
             # Format timestamp from LogRecord created timestamp if possible

@@ -45,23 +45,23 @@ class QtLoguruSink:
         message : Any
             The standard loguru message object containing a `.record` attribute.
         """
+        if not hasattr(message, "record"):
+            raise ValueError(
+                "Expected a loguru message with a 'record' attribute."
+            )
+
         try:
-            rec = message.record
-            ts = rec["time"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            data = {
-                "timestamp": ts,
-                "level": rec["level"].name,
-                "message": rec["message"],
-                "origin": rec["name"],
-            }
             if hasattr(self._target, "emit") and callable(
                 getattr(self._target, "emit")
             ):
-                getattr(self._target, "emit")(data)  # type: ignore
+                getattr(self._target, "emit")(message)
             elif callable(self._target):
-                self._target(data)  # type: ignore
-        except Exception:  # noqa: BLE001, S110
-            pass
+                self._target(message)
+
+        except Exception:
+            # Prevent infinite recursion if the emission target itself
+            # attempts to log an error via standard logging.
+            print("Failed to emit loguru message to target.")
 
 
 class QtLogHandler(logging.Handler):
