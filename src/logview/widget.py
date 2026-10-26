@@ -56,6 +56,11 @@ class LogViewerWidget(QWidget):
         self._flush_timer.setInterval(16)  # Around 60 fps ui coalescing
         self._flush_timer.timeout.connect(self.flush_pending_logs)
 
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(150)  # Debounce filter input
+        self._filter_timer.timeout.connect(self._apply_text_filter)
+
         self.table_model = LogTableModel(self)
         self.metrics_model = LogMetricsModel(self)
         self.filter_model = LogFilterModel(self)
@@ -199,7 +204,7 @@ class LogViewerWidget(QWidget):
     def setup_connections(self):
         self.clear_btn.clicked.connect(self.clear_table)
         self.autoscroll_check.toggled.connect(self.set_auto_scroll)
-        self.filter_edit.textChanged.connect(self.filter_text)
+        self.filter_edit.textChanged.connect(self._on_filter_text_changed)
         self.log_table.customContextMenuRequested.connect(
             self._create_context_menu
         )
@@ -214,7 +219,7 @@ class LogViewerWidget(QWidget):
     # Incoming Logs
     # =========================================================================
 
-    def handle_log(self, log_record: dict) -> None:
+    def handle_log(self, log_record: Any) -> None:
         """Buffer an incoming log record and schedule a batched UI flush."""
         entry: LogEntry = LogEntry.from_object(log_record)
         self._pending_logs.append(entry)
@@ -291,6 +296,16 @@ class LogViewerWidget(QWidget):
             sorted_lvls = ", ".join(sorted(allowed_levels))
             self.filter_status_lbl.setText(f"Level Filter: {sorted_lvls}")
         self._update_status()
+
+    @Slot(str)
+    def _on_filter_text_changed(self, _text: str) -> None:
+        """Restart the debounce timer when the user types in the filter box."""
+        self._filter_timer.start()
+
+    @Slot()
+    def _apply_text_filter(self) -> None:
+        """Apply the current filter_edit text after the debounce delay."""
+        self.filter_text(self.filter_edit.text())
 
     # =========================================================================
     # Copy logs
@@ -483,6 +498,8 @@ class LogViewerWidget(QWidget):
 
     def closeEvent(self, event: Any) -> None:
         """Ensure background reader thread is cleanly stopped when widget closes."""
+        self._flush_timer.stop()
+        self._filter_timer.stop()
         if self._reader_thread and self._reader_thread.isRunning():
             self._reader_thread.cancel()
             self._reader_thread.wait(2000)
