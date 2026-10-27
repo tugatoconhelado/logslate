@@ -4,7 +4,6 @@ import logging
 import random
 import tracemalloc
 
-import loguru
 from loguru import logger as loguru_logger
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -131,7 +130,7 @@ class _LogSimulationWorker(QObject):
             logging.addLevelName(25, "SUCCESS")
             logging.addLevelName(8, "QUEST")
 
-    def start_simulation(self, interval_ms: int = 10) -> None:
+    def start_simulation(self, interval_ms: int = 400) -> None:
         """
         Start generating simulation log events on a timer.
 
@@ -156,7 +155,7 @@ class _LogSimulationWorker(QObject):
             "QUEST": 8,
             "SUCCESS": 25,
         }
-        for _ in range(50):
+        for _ in range(1):
             self._counter += 1
             level, msg = random.choice(SAMPLE_EVENTS)
 
@@ -184,7 +183,7 @@ class _LogSimulationWorker(QObject):
                             len(local_work_buffer),
                         )
 
-        if self._counter % 100 == 0:
+        if self._counter % 2 == 0:
             current_bytes, peak_bytes = tracemalloc.get_traced_memory()
             print(
                 f"Python RAM: {current_bytes / (1024 * 1024):.1f} MB (Peak: {peak_bytes / (1024 * 1024):.1f} MB)"

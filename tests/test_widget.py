@@ -162,3 +162,26 @@ class TestLogViewerWidget:
         assert widget.table_model.rowCount() == 10
         assert widget.get_metrics_summary()["TOTAL"] == 10
         assert widget.get_metrics_summary()["INFO"] == 10
+
+    def test_smart_autoscroll_pauses_on_scroll_up_and_resumes_at_bottom(
+        self, viewer
+    ):
+        """Test that scrolling up unchecks auto-scroll and scrolling to bottom re-checks it."""
+        viewer.resize(800, 200)
+        viewer.show()
+        for i in range(50):
+            viewer.handle_log(
+                LogEntry(timestamp="10:00:00", level="INFO", message=f"Row {i}")
+            )
+        viewer.flush_pending_logs()
+        scrollbar = viewer.log_table.verticalScrollBar()
+        assert scrollbar.maximum() > 0
+        assert viewer._auto_scroll is True
+        # Simulate user scrolling up away from the bottom
+        scrollbar.setValue(0)
+        assert viewer._auto_scroll is False
+        assert viewer.autoscroll_check.isChecked() is False
+        # Simulate user scrolling back to the bottom
+        scrollbar.setValue(scrollbar.maximum())
+        assert viewer._auto_scroll is True
+        assert viewer.autoscroll_check.isChecked() is True

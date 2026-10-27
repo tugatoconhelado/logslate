@@ -2,7 +2,6 @@ import dataclasses
 import datetime
 import logging
 import re
-import trace
 import traceback
 from collections.abc import Sequence
 from typing import Any, ClassVar
@@ -154,8 +153,7 @@ class LogEntry:
             # Loguru Message object is just a string with a record attribute
             # see https://loguru.readthedocs.io/en/stable/api/logger.html
             rec = obj.record
-            dt = rec["time"].astimezone(datetime.UTC)
-            ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            ts = rec["time"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             level = LogSeverity.normalize(rec["level"].name)
             origin = str(rec.get("name") or "")
             msg = str(rec.get("message") or "")
@@ -175,7 +173,7 @@ class LogEntry:
 
         elif isinstance(obj, logging.LogRecord):
             # Format timestamp from LogRecord created timestamp if possible
-            dt = datetime.datetime.fromtimestamp(obj.created, tz=datetime.UTC)
+            dt = datetime.datetime.fromtimestamp(obj.created)
             ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             level = LogSeverity.normalize(obj.levelname)
             origin = obj.name
@@ -227,9 +225,7 @@ class LogEntry:
             )
 
         # Fallback for raw string or other objects
-        ts = datetime.datetime.now(datetime.UTC).strftime(
-            "%Y-%m-%d %H:%M:%S.%f"
-        )[:-3]
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         return cls(
             timestamp=ts,
             level="INFO",

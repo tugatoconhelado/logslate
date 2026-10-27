@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollBar,
     QSplitter,
     QTableView,
     QTreeView,
@@ -45,12 +46,13 @@ class LogViewerWidget(QWidget):
     file_load_error = Signal(str)
 
     def __init__(
-        self, parent: QWidget | None = None, max_entries: int = 50_000
+        self, parent: QWidget | None = None, max_entries: int = 10_000
     ) -> None:
         super().__init__(parent)
 
         self._reader_thread: LogFileReaderThread | None = None
         self._auto_scroll: bool = True
+        self._updating_view: bool = True
         self._pending_logs: list[LogEntry] = []
 
         self._flush_timer = QTimer(self)
@@ -217,6 +219,10 @@ class LogViewerWidget(QWidget):
             self._on_checked_levels_changed
         )
 
+        self.log_table.verticalScrollBar().valueChanged.connect(
+            self._check_smart_auto_scroll
+        )
+
     # =========================================================================
     # Incoming Logs
     # =========================================================================
@@ -237,14 +243,20 @@ class LogViewerWidget(QWidget):
         batch = self._pending_logs[:]
         self._pending_logs.clear()
 
-        evicted: list[LogEntry] = self.table_model.add_entries(batch)
-        self.metrics_model.increment_batch(batch)
-        if evicted:
-            self.metrics_model.decrement_batch(evicted)
+        self._updating_view = True
 
-        self._update_status()
-        if self._auto_scroll:
-            self.log_table.scrollToBottom()
+        try:
+            evicted: list[LogEntry] = self.table_model.add_entries(batch)
+            self.metrics_model.increment_batch(batch)
+            if evicted:
+                self.metrics_model.decrement_batch(evicted)
+
+            self._update_status()
+            if self._auto_scroll:
+                self.log_table.scrollToBottom()
+
+        finally:
+            self._updating_view = False
 
     def _update_status(self):
         """Update the status label with the current number of logs."""
@@ -276,6 +288,31 @@ class LogViewerWidget(QWidget):
         self._auto_scroll = enabled
         if enabled and self.filter_model.rowCount() > 0:
             self.log_table.scrollToBottom()
+
+    @Slot(int)
+    def _check_smart_auto_scroll(self, value: int) -> None:
+        """
+        Automatically enable/disable auto-scroll based on user scroll position.
+
+        If the user scrolls to the bottom, auto-scroll is enabled.
+        If the user scrolls up, auto-scroll is disabled.
+
+        Parameters
+        ----------
+        value : int
+            The current value of the vertical scrollbar.
+        """
+        if self._updating_view:
+            return
+
+        scrollbar: QScrollBar = self.log_table.verticalScrollBar()
+        max_value: int = scrollbar.maximum()
+        if value >= max_value:
+            if not self._auto_scroll:
+                self.autoscroll_check.setChecked(True)
+        else:
+            if self._auto_scroll:
+                self.autoscroll_check.setChecked(False)
 
     # =========================================================================
     # Filter
@@ -465,11 +502,15 @@ class LogViewerWidget(QWidget):
         """Handle incoming batch of parsed LogEntry items from the reader thread."""
         evicted: list[LogEntry] = self.table_model.add_entries(entries)
         self.metrics_model.increment_batch(entries)
-        if evicted:
-            self.metrics_model.decrement_batch(evicted)
-        self._update_status()
-        if self._auto_scroll:
-            self.log_table.scrollToBottom()
+        self._updating_view = True
+        try:
+            if evicted:
+                self.metrics_model.decrement_batch(evicted)
+            self._update_status()
+            if self._auto_scroll:
+                self.log_table.scrollToBottom()
+        finally:
+            self._updating_view = False
 
     @Slot(int, int)
     def _on_file_progress_updated(
