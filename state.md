@@ -14,14 +14,8 @@ Here is a comprehensive architectural and code analysis of the `logview` compone
 
 To elevate this from a solid log viewer widget to a best-in-class component for host applications, consider adding:
 
-1. **Detail / Inspector Pane (or Drawer)**:
-   - Double-clicking to expand multiline rows inline works, but for long stack traces or structured JSON logs (`raw` dict), a collapsible bottom/right `QPlainTextEdit` detail pane (showing the full formatted traceback and structured JSON key/values with syntax highlighting) is much easier to read and copy from.
-2. **Export / Save Filtered Logs**:
-   - Allow exporting currently visible (filtered) rows to `.log`, `.csv`, or `.jsonl` so users of the host app can easily attach filtered error logs to bug reports.
 3. **Live File Tailing (`follow` mode)**:
    - [`LogFileReaderThread`](file:///Users/nicky/code/personal/logview/src/logview/reader.py#L176) reads a static file once and exits. Supporting `QFileSystemWatcher` or tailing from EOF lets users watch external process logs in real time.
-4. **Search vs. Filter (Find Next / Previous + Match Highlighting)**:
-   - Filtering hides surrounding rows, which removes context around an error. Often a developer wants to filter by `INFO+`, search for `"TimeoutError"`, jump to the row, and still see the 10 logs that happened immediately *before* it. A custom `QStyledItemDelegate` that highlights regex matches in yellow and supports Next/Prev navigation is a huge UX upgrade.
 5. **Origin / Logger Filter & Time-Range Filter**:
    - You already parse `Origin` (`auth_service`, `redis_client`). Adding a quick filter dropdown or right-click *"Filter by this Origin"* / *"Exclude this Origin"* in [`_create_context_menu`](file:///Users/nicky/code/personal/logview/src/logview/widget.py#L273-L299) makes narrowing down noisy subsystems effortless.
 

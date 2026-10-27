@@ -28,6 +28,7 @@ class LogSeverity:
     WARNING = "WARNING"
     ERROR = "ERROR"
     CRITICAL = "CRITICAL"
+    MARKER = "MARKER"
 
     # Only map synonyms/aliases and standard Python/Loguru integer level numbers
     _ALIASES: ClassVar[dict[str | int, str]] = {
@@ -55,6 +56,7 @@ class LogSeverity:
         WARNING: QColor("#f9e2af"),  # Yellow
         ERROR: QColor("#f38ba8"),  # Red
         CRITICAL: QColor("#ef4444"),  # Ruby Red
+        MARKER: QColor("#fab387"),
     }
     DEFAULT_CUSTOM_COLOR: ClassVar[QColor] = QColor(
         "#cba6f7"

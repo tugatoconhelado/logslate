@@ -4,6 +4,7 @@ LogViewerWidget - A reusable QWidget for displaying and navigating log entries.
 
 from __future__ import annotations
 
+import datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from PySide6.QtGui import (
     QFont,
     QFontDatabase,
     QGuiApplication,
+    QKeySequence,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -43,6 +46,7 @@ __all__ = ["LogViewerWidget"]
 
 class LogViewerWidget(QWidget):
     log_received = Signal(object)
+    alert_logged = Signal(object)
     file_load_started = Signal(str)
     file_load_completed = Signal(int)
     file_load_error = Signal(str)
@@ -81,6 +85,7 @@ class LogViewerWidget(QWidget):
 
         self.init_ui()
         self.setup_connections()
+        self.setup_shortcuts()
 
         # Apply initial visibility settings
         self.set_open_button_visible(show_open_button)
@@ -245,6 +250,16 @@ class LogViewerWidget(QWidget):
             self._check_smart_auto_scroll
         )
 
+    def setup_shortcuts(self):
+        """Set up keyboard shortcuts for common actions."""
+        self.open_btn.setShortcut("Ctrl+O")
+        self.copy_msg_shortcut = QShortcut(
+            QKeySequence.StandardKey.Copy,
+            self.log_table,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+        )
+        self.copy_msg_shortcut.activated.connect(self._copy_selected_messages)
+
     @Slot(bool)
     def set_open_button_visible(self, visible: bool) -> None:
         """Show or hide the 'Open' log file button in the top toolbar."""
@@ -299,6 +314,9 @@ class LogViewerWidget(QWidget):
                 self.metrics_model.decrement_batch(evicted)
 
             self._update_status()
+            for entry in batch:
+                if entry.level in ("ERROR", "CRITICAL"):
+                    self.alert_logged.emit(entry)
             if self._auto_scroll:
                 self.log_table.scrollToBottom()
 
@@ -315,6 +333,19 @@ class LogViewerWidget(QWidget):
             self.status_lbl.setText(f"Showing all {total:,} logs")
         else:
             self.status_lbl.setText(f"Showing {filtered:,} of {total:,} logs")
+
+    def add_marker(self, label: str = "Marker") -> None:
+        """Insert a visual separator row into the log stream."""
+        ts: str = datetime.datetime.now(datetime.UTC).strftime(
+            "%Y-%m-%d %H:%M:%S.%f"
+        )[:-3]
+        entry = LogEntry(
+            timestamp=ts,
+            level="MARKER",
+            origin="session",
+            message=f"────────── {label} ──────────",
+        )
+        self.handle_log(entry)
 
     # =========================================================================
     # Clear, scroll
@@ -433,6 +464,12 @@ class LogViewerWidget(QWidget):
         select_all_action = QAction("Select All", self)
         select_all_action.triggered.connect(self.log_table.selectAll)
         menu.addAction(select_all_action)
+
+        insert_marker_action = QAction("Insert Marker", self)
+        insert_marker_action.triggered.connect(
+            lambda: self.add_marker("Marker")
+        )
+        menu.addAction(insert_marker_action)
 
         menu.exec(self.log_table.viewport().mapToGlobal(pos))
 
