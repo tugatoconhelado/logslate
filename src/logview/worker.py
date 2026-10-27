@@ -167,7 +167,7 @@ class _LogSimulationWorker(QObject):
                 else:
                     self.logger.log(getattr(logging, level, 10), msg)
 
-            error_chance = 70
+            error_chance = 20
             if random.randint(1, 100) <= error_chance:
                 local_work_buffer = bytearray(1_024 * 1_024)  # 1 MB
                 try:

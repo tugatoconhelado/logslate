@@ -4,6 +4,7 @@ logview - A production-ready, highly modular log viewer/navigator PySide6 compon
 
 from __future__ import annotations
 
+from .exporter import LogExporter
 from .handler import QtLogHandler, QtLoguruSink
 from .model import (
     LogEntry,
@@ -17,6 +18,7 @@ from .widget import LogViewerWidget
 
 __all__ = [
     "LogEntry",
+    "LogExporter",
     "LogFileReaderThread",
     "LogFilterModel",
     "LogMetricsModel",

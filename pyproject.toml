@@ -5,7 +5,11 @@ description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Nicolás Vera Castillo", email = "nicolas.vera@uc.cl" }]
 requires-python = ">=3.14"
-dependencies = ["loguru>=0.7.3", "pyside6>=6.11.1"]
+dependencies = [
+    "loguru>=0.7.3",
+    "pyside6>=6.11.1",
+    "qt-logging>=1.0.1",
+]
 
 [project.scripts]
 logview = "logview.__main__:run_app"

@@ -185,3 +185,58 @@ class TestLogViewerWidget:
         scrollbar.setValue(scrollbar.maximum())
         assert viewer._auto_scroll is True
         assert viewer.autoscroll_check.isChecked() is True
+
+    def test_embedded_mode_visibility_controls(self, qtbot):
+        """Test constructor flags and setter methods for embedded UI controls."""
+        widget = LogViewerWidget(
+            show_open_button=False,
+            show_clear_button=False,
+            show_sidebar=False,
+            show_toolbar=False,
+            show_statusbar=False,
+        )
+        qtbot.addWidget(widget)
+
+        assert widget.open_btn.isHidden() is True
+        assert widget.clear_btn.isHidden() is True
+        assert widget.level_tree.isHidden() is True
+        assert widget.toolbar_widget.isHidden() is True
+        assert widget.status_widget.isHidden() is True
+
+        # Re-enable via public setter methods
+        widget.set_toolbar_visible(True)
+        widget.set_open_button_visible(True)
+        widget.set_clear_button_visible(True)
+        widget.set_sidebar_visible(True)
+        widget.set_statusbar_visible(True)
+        assert widget.toolbar_widget.isHidden() is False
+        assert widget.open_btn.isHidden() is False
+        assert widget.clear_btn.isHidden() is False
+        assert widget.level_tree.isHidden() is False
+        assert widget.status_widget.isHidden() is False
+
+    def test_export_selected_rows_from_widget(
+        self, viewer, sample_entries, tmp_path, monkeypatch
+    ):
+        """Test filtering, selecting all visible rows, and exporting via _export_selected_rows."""
+        from PySide6.QtWidgets import QFileDialog
+
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+        # Filter to only INFO logs (2 entries) and select all visible rows
+        viewer.filter_model.set_level_filter("INFO")
+        viewer.log_table.selectAll()
+        out_file = tmp_path / "filtered_info.log"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *args, **kwargs: (str(out_file), "Log Files (*.log *.txt)"),
+        )
+        viewer._export_selected_rows()
+        assert out_file.exists()
+        lines = out_file.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 2
+        assert (
+            viewer.status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
+        )

@@ -24,9 +24,5 @@ To elevate this from a solid log viewer widget to a best-in-class component for 
    - Filtering hides surrounding rows, which removes context around an error. Often a developer wants to filter by `INFO+`, search for `"TimeoutError"`, jump to the row, and still see the 10 logs that happened immediately *before* it. A custom `QStyledItemDelegate` that highlights regex matches in yellow and supports Next/Prev navigation is a huge UX upgrade.
 5. **Origin / Logger Filter & Time-Range Filter**:
    - You already parse `Origin` (`auth_service`, `redis_client`). Adding a quick filter dropdown or right-click *"Filter by this Origin"* / *"Exclude this Origin"* in [`_create_context_menu`](file:///Users/nicky/code/personal/logview/src/logview/widget.py#L273-L299) makes narrowing down noisy subsystems effortless.
-6. **Smart Auto-Scroll Pause**:
-   - Automatically uncheck or pause `Auto-scroll` when the user scrolls up manually to inspect an older log, and resume when they scroll back to the bottom.
-7. **Configurable UI Controls for Embedded Mode**:
-   - When embedded inside a host application's "Diagnostics" tab, the host app often feeds logs programmatically and doesn't want the user to see the `"Open"` file button. Adding flags like `LogViewerWidget(show_open_button=False, max_entries=10_000)` makes embedding much more flexible.
 
 Would you like to tackle any of these improvements—such as refactoring [`LogTableModel`](file:///Users/nicky/code/personal/logview/src/logview/model.py#L208) to `QAbstractTableModel` with a ring buffer, fixing the live traceback/custom-level bugs, or adding some of the new features?

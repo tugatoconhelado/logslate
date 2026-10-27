@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from logview.exporter import LogExporter
+
 from .model import LogEntry, LogFilterModel, LogMetricsModel, LogTableModel
 from .reader import LogFileReaderThread
 
@@ -46,13 +48,20 @@ class LogViewerWidget(QWidget):
     file_load_error = Signal(str)
 
     def __init__(
-        self, parent: QWidget | None = None, max_entries: int = 10_000
+        self,
+        parent: QWidget | None = None,
+        max_entries: int = 10_000,
+        show_open_button: bool = True,
+        show_clear_button: bool = True,
+        show_sidebar: bool = True,
+        show_toolbar: bool = True,
+        show_statusbar: bool = True,
     ) -> None:
         super().__init__(parent)
 
         self._reader_thread: LogFileReaderThread | None = None
         self._auto_scroll: bool = True
-        self._updating_view: bool = True
+        self._updating_view: bool = False
         self._pending_logs: list[LogEntry] = []
 
         self._flush_timer = QTimer(self)
@@ -73,6 +82,17 @@ class LogViewerWidget(QWidget):
         self.init_ui()
         self.setup_connections()
 
+        # Apply initial visibility settings
+        self.set_open_button_visible(show_open_button)
+        self.set_clear_button_visible(show_clear_button)
+        self.set_sidebar_visible(show_sidebar)
+        self.set_toolbar_visible(show_toolbar)
+        self.set_statusbar_visible(show_statusbar)
+
+    # =========================================================================
+    # UI connections and visibility
+    # =========================================================================
+
     def init_ui(self):
         """Initialize UI elements of the widget."""
 
@@ -83,7 +103,8 @@ class LogViewerWidget(QWidget):
         self.main_layout.setSpacing(6)
 
         # -- Top bar --
-        self.top_bar_layout = QHBoxLayout()
+        self.toolbar_widget = QWidget(self)
+        self.top_bar_layout = QHBoxLayout(self.toolbar_widget)
         self.top_bar_layout.setContentsMargins(0, 0, 0, 0)
         self.top_bar_layout.setSpacing(8)
 
@@ -162,7 +183,7 @@ class LogViewerWidget(QWidget):
         self.log_table.setSelectionMode(
             QTableView.SelectionMode.ExtendedSelection
         )
-        self.log_table.setWordWrap(False)
+        self.log_table.setWordWrap(True)
         self.log_table.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
@@ -192,7 +213,8 @@ class LogViewerWidget(QWidget):
         self.splitter.setSizes([220, 880])
 
         # -- Bottom status bar area --
-        self.status_layout = QHBoxLayout()
+        self.status_widget = QWidget(self)
+        self.status_layout = QHBoxLayout(self.status_widget)
         self.status_layout.setContentsMargins(6, 2, 6, 4)
         self.status_lbl = QLabel("Showing 0 logs", self)
         self.filter_status_lbl = QLabel("Level Filter: All", self)
@@ -200,9 +222,9 @@ class LogViewerWidget(QWidget):
         self.status_layout.addWidget(self.status_lbl, stretch=1)
         self.status_layout.addWidget(self.filter_status_lbl)
 
-        self.main_layout.addLayout(self.top_bar_layout)
+        self.main_layout.addWidget(self.toolbar_widget)
         self.main_layout.addWidget(self.splitter, stretch=1)
-        self.main_layout.addLayout(self.status_layout)
+        self.main_layout.addWidget(self.status_widget)
         self.setLayout(self.main_layout)
 
     def setup_connections(self):
@@ -222,6 +244,31 @@ class LogViewerWidget(QWidget):
         self.log_table.verticalScrollBar().valueChanged.connect(
             self._check_smart_auto_scroll
         )
+
+    @Slot(bool)
+    def set_open_button_visible(self, visible: bool) -> None:
+        """Show or hide the 'Open' log file button in the top toolbar."""
+        self.open_btn.setVisible(visible)
+
+    @Slot(bool)
+    def set_clear_button_visible(self, visible: bool) -> None:
+        """Show or hide the 'Clear' button."""
+        self.clear_btn.setVisible(visible)
+
+    @Slot(bool)
+    def set_sidebar_visible(self, visible: bool) -> None:
+        """Show or hide the left severity metrics/filter tree sidebar."""
+        self.level_tree.setVisible(visible)
+
+    @Slot(bool)
+    def set_toolbar_visible(self, visible: bool) -> None:
+        """Show or hide the entire top filter/action toolbar."""
+        self.toolbar_widget.setVisible(visible)
+
+    @Slot(bool)
+    def set_statusbar_visible(self, visible: bool) -> None:
+        """Show or hide the bottom status bar."""
+        self.status_widget.setVisible(visible)
 
     # =========================================================================
     # Incoming Logs
@@ -362,14 +409,24 @@ class LogViewerWidget(QWidget):
             Mouseposition in the viewport
         """
         menu = QMenu(self)
+        has_selection: bool = bool(
+            self.log_table.selectionModel().selectedRows()
+        )
 
         copy_msg_action = QAction("Copy Message (s)", self)
+        copy_msg_action.setEnabled(has_selection)
         copy_msg_action.triggered.connect(self._copy_selected_messages)
         menu.addAction(copy_msg_action)
 
         copy_row_action = QAction("Copy full row (s)", self)
+        copy_row_action.setEnabled(has_selection)
         copy_row_action.triggered.connect(self._copy_selected_rows)
         menu.addAction(copy_row_action)
+
+        export_action = QAction("Export selected row(s)...", self)
+        export_action.setEnabled(has_selection)
+        export_action.triggered.connect(self._export_selected_rows)
+        menu.addAction(export_action)
 
         menu.addSeparator()
 
@@ -431,6 +488,39 @@ class LogViewerWidget(QWidget):
         """
         return self.metrics_model.get_all_counts()
 
+    @Slot()
+    def _export_selected_rows(self) -> None:
+        """Open a Save File dialog and export the currently selected rows."""
+        selection = self.log_table.selectionModel().selectedRows()
+        if not selection:
+            return
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Selected Logs",
+            str(Path.home() / "exported_logs.log"),
+            LogExporter.FILE_DIALOG_FILTER,
+        )
+        if not file_path:
+            return
+
+        entries: list[LogEntry | None] = [
+            self.table_model.get_entry(self.filter_model.mapToSource(idx).row())
+            for idx in sorted(selection, key=lambda x: x.row())
+        ]
+        valid_entries: list[LogEntry] = [e for e in entries if e is not None]
+
+        try:
+            count: int = LogExporter.export(valid_entries, file_path)
+            self.status_lbl.setText(
+                f"Exported {count:,} log(s) to {Path(file_path).name}"
+            )
+        except OSError as exc:
+            err_msg = f"Failed to export logs: {exc}"
+            self.status_lbl.setText(err_msg)
+            if self.isVisible():
+                QMessageBox.warning(self, "Export Error", err_msg)
+
     # =========================================================================
     # Row expansion
     # =========================================================================
@@ -444,8 +534,8 @@ class LogViewerWidget(QWidget):
         source_index: QModelIndex = self.filter_model.mapToSource(proxy_index)
         source_row: int = source_index.row()
         entry = self.table_model.get_entry(source_row)
-        if not entry or "\n" not in entry.message:
-            return  # Single line, nothing to collapse/expand
+        if not entry:
+            return
 
         is_expanded = self.table_model.toggle_expansion(source_row)
         if is_expanded:
@@ -456,6 +546,7 @@ class LogViewerWidget(QWidget):
     # =========================================================================
     # File handling
     # =========================================================================
+
     def _on_open_file_clicked(self):
         """Open a file dialog and start background file loading."""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -500,10 +591,10 @@ class LogViewerWidget(QWidget):
     @Slot(list)
     def _on_file_chunk_ready(self, entries: list[LogEntry]) -> None:
         """Handle incoming batch of parsed LogEntry items from the reader thread."""
-        evicted: list[LogEntry] = self.table_model.add_entries(entries)
-        self.metrics_model.increment_batch(entries)
         self._updating_view = True
         try:
+            evicted: list[LogEntry] = self.table_model.add_entries(entries)
+            self.metrics_model.increment_batch(entries)
             if evicted:
                 self.metrics_model.decrement_batch(evicted)
             self._update_status()
