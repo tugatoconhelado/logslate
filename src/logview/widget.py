@@ -392,10 +392,7 @@ class LogViewerWidget(QWidget):
         dict[str, int]
             Dictionary mapping severity name to integer count.
         """
-        summary = {}
-        for sev in LogMetricsModel.LEVELS:
-            summary[sev] = self.metrics_model.get_count(sev)
-        return summary
+        return self.metrics_model.get_all_counts()
 
     # =========================================================================
     # Row expansion
@@ -443,9 +440,7 @@ class LogViewerWidget(QWidget):
             return
 
         # Cancel any currently running reader thread
-        if self._reader_thread and self._reader_thread.isRunning():
-            self._reader_thread.cancel()
-            self._reader_thread.wait(2000)
+        self._stop_reader_thread()
 
         self.file_load_started.emit(str(path_obj))
         self.status_lbl.setText(f"Loading {path_obj.name}...")
@@ -502,13 +497,34 @@ class LogViewerWidget(QWidget):
         if self.isVisible():
             QMessageBox.warning(self, "Log File Read Error", err_msg)
 
+    def _stop_reader_thread(self) -> None:
+        """Disconnect and stop any currently running file reader thread."""
+        if self._reader_thread is not None:
+            try:
+                self._reader_thread.chunk_ready.disconnect(
+                    self._on_file_chunk_ready
+                )
+                self._reader_thread.progress_updated.disconnect(
+                    self._on_file_progress_updated
+                )
+                self._reader_thread.finished_reading.disconnect(
+                    self._on_file_read_finished
+                )
+                self._reader_thread.error_occurred.disconnect(
+                    self._on_file_read_error
+                )
+            except RuntimeError:
+                pass
+            if self._reader_thread.isRunning():
+                self._reader_thread.cancel()
+                self._reader_thread.wait(2000)
+            self._reader_thread = None
+
     def closeEvent(self, event: Any) -> None:
         """Ensure background reader thread is cleanly stopped when widget closes."""
         self._flush_timer.stop()
         self._filter_timer.stop()
-        if self._reader_thread and self._reader_thread.isRunning():
-            self._reader_thread.cancel()
-            self._reader_thread.wait(2000)
+        self._stop_reader_thread()
         super().closeEvent(event)
 
 

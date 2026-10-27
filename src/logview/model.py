@@ -563,6 +563,7 @@ class LogMetricsModel(QStandardItemModel):
             self._add_level_row(
                 norm_level
             )  # <-- Dynamically adds custom level to sidebar!
+            self.checked_levels_changed.emit(self.get_checked_levels())
         self._counts[norm_level] += count
         self._counts["TOTAL"] += count
         self._metrics_items[norm_level][1].setText(
@@ -625,6 +626,17 @@ class LogMetricsModel(QStandardItemModel):
             Current integer count.
         """
         return self._counts.get(severity.upper(), 0)
+
+    def get_all_counts(self) -> dict[str, int]:
+        """
+        Get a copy of all severity counts.
+
+        Returns
+        -------
+        dict[str, int]
+            Dictionary mapping severity levels to their counts.
+        """
+        return dict(self._counts)
 
     def _add_level_row(self, lvl: str) -> None:
         """Create a row for TOTAL (root) or a child severity level with a checkbox."""
