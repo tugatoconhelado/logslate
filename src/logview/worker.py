@@ -82,7 +82,7 @@ class _LogSimulationWorker(QObject):
     log_signal = Signal(object)
 
     def __init__(
-        self, parent: QObject | None = None, use_loguru: bool = False
+        self, parent: QObject | None = None, use_loguru: bool = True
     ) -> None:
         """
         Initialize the simulation worker.
@@ -119,7 +119,6 @@ class _LogSimulationWorker(QObject):
                 "%(name)s - %(levelname)s - %(message)s"
             )
             console_handler.setFormatter(log_format)
-            self.qt_handler.setFormatter(log_format)
             # self.logger.addHandler(console_handler)
             self.logger.info(
                 "This shows on console, but isn't written to errors.log."

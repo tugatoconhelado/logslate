@@ -9,6 +9,7 @@ or callable in a thread-safe manner.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -35,6 +36,7 @@ class QtLoguruSink:
             or any callable that accepts a single `dict` parameter.
         """
         self._target = target
+        self._local = threading.local()
 
     def __call__(self, message: Any) -> None:
         """
@@ -50,6 +52,11 @@ class QtLoguruSink:
                 "Expected a loguru message with a 'record' attribute."
             )
 
+        if getattr(self._local, "in_emit", False):
+            return
+
+        self._local.in_emit = True
+
         try:
             if hasattr(self._target, "emit") and callable(
                 getattr(self._target, "emit")
@@ -58,10 +65,16 @@ class QtLoguruSink:
             elif callable(self._target):
                 self._target(message)
 
+        except RuntimeError:
+            pass
+
         except Exception:
             # Prevent infinite recursion if the emission target itself
             # attempts to log an error via standard logging.
             print("Failed to emit loguru message to target.")
+
+        finally:
+            self._local.in_emit = False
 
 
 class QtLogHandler(logging.Handler):
@@ -85,14 +98,7 @@ class QtLogHandler(logging.Handler):
         """
         super().__init__()
         self._target = target
-
-        # Specify our internal formatter to ensure we have uncorrupted timestamps
-        # and standard string casting.
-        self.setFormatter(
-            logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
-        )
+        self._local = threading.local()
 
     def emit(self, record: logging.LogRecord) -> None:
         """
@@ -103,13 +109,10 @@ class QtLogHandler(logging.Handler):
         record : logging.LogRecord
             The standard Python logging record to forward.
         """
-        # Formats the record (which populates record.message and record.asctime)
-        try:
-            self.format(record)
-        except Exception:  # noqa: BLE001, S110
-            # Fallback if custom formatting fails
-            pass
+        if getattr(self._local, "in_emit", False):
+            return
 
+        self._local.in_emit = True
         try:
             # If target is a Qt Signal, it will have an 'emit' method.
             # We duck-type here to support either a Signal or a raw callable.
@@ -119,7 +122,15 @@ class QtLogHandler(logging.Handler):
                 getattr(self._target, "emit")(record)
             elif callable(self._target):
                 self._target(record)  # type: ignore
+
+        except RuntimeError:
+            # Qt signal source was deleted; ignore silently
+            pass
+
         except Exception:  # noqa: BLE001
             # Prevent infinite recursion if the emission target itself
             # attempts to log an error via standard logging.
             self.handleError(record)
+
+        finally:
+            self._local.in_emit = False
