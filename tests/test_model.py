@@ -3,6 +3,7 @@ Unit tests for the logview.model module.
 """
 
 import logging
+import sys
 
 from PySide6.QtCore import QModelIndex, Qt
 
@@ -55,6 +56,27 @@ class TestLogEntry:
         assert entry.timestamp == "2026-08-01 19:21:26.123"
         assert entry.level == "ERROR"
         assert entry.message == "Database replication timeout"
+
+    def test_from_object_with_log_record_exception_and_raw_is_none(self):
+        """Test that LogRecord with exc_info formats the traceback and sets raw=None."""
+        try:
+            _ = 1 / 0
+        except ZeroDivisionError:
+            exc_info = sys.exc_info()
+        record = logging.LogRecord(
+            name="err_logger",
+            level=logging.ERROR,
+            pathname="test.py",
+            lineno=42,
+            msg="Calculation failed",
+            args=(),
+            exc_info=exc_info,
+        )
+        entry = LogEntry.from_object(record)
+        assert entry.level == "ERROR"
+        assert "Calculation failed" in entry.message
+        assert "ZeroDivisionError: division by zero" in entry.message
+        assert entry.raw is None
 
 
 class TestLogTableModel:
@@ -123,6 +145,57 @@ class TestLogTableModel:
         table_model.add_entries(sample_entries)
         all_entries = table_model.get_all_entries()
         assert all_entries == sample_entries
+
+    def test_max_entries_evicts_oldest_rows(self):
+        """Test that exceeding max_entries evicts the oldest rows from the top."""
+        model = LogTableModel(max_entries=10)
+        entries = [
+            LogEntry(
+                timestamp=f"10:00:{i:02d}", level="INFO", message=f"Msg {i}"
+            )
+            for i in range(15)
+        ]
+        evicted = model.add_entries(entries[:10])
+        assert evicted == []
+        assert model.rowCount() == 10
+        # Adding 5 more should evict the first 5 (Msg 0 .. Msg 4)
+        evicted = model.add_entries(entries[10:])
+        assert len(evicted) == 5
+        assert evicted[0].message == "Msg 0"
+        assert model.rowCount() == 10
+        assert model.get_entry(0).message == "Msg 5"
+        assert model.get_entry(9).message == "Msg 14"
+
+    def test_toggle_expansion_multiline_message(self, table_model):
+        """Test 1-line preview formatting and toggling multiline expansion."""
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26",
+            level="ERROR",
+            message="Line 1\nLine 2\nLine 3",
+        )
+        table_model.add_entry(entry)
+        msg_idx = table_model.index(0, LogTableModel.COL_MSG)
+        # Starts collapsed to 1 line in DisplayRole, full text in UserRole
+        assert (
+            table_model.data(msg_idx, Qt.ItemDataRole.DisplayRole)
+            == "Line 1   [+2 lines]"
+        )
+        assert (
+            table_model.data(msg_idx, Qt.ItemDataRole.UserRole)
+            == "Line 1\nLine 2\nLine 3"
+        )
+        # Expand
+        assert table_model.toggle_expansion(0) is True
+        assert (
+            table_model.data(msg_idx, Qt.ItemDataRole.DisplayRole)
+            == "Line 1\nLine 2\nLine 3"
+        )
+        # Collapse back
+        assert table_model.toggle_expansion(0) is False
+        assert (
+            table_model.data(msg_idx, Qt.ItemDataRole.DisplayRole)
+            == "Line 1   [+2 lines]"
+        )
 
 
 class TestLogMetricsModel:
@@ -200,6 +273,31 @@ class TestLogMetricsModel:
         # Unchecking TOTAL should uncheck all children
         total_item.setCheckState(Qt.CheckState.Unchecked)
         assert metrics_model.get_checked_levels() == set()
+
+    def test_decrement_batch(self, sample_entries, metrics_model):
+        """Test decrementing counts when entries are evicted."""
+        metrics_model.increment_batch(sample_entries)
+        assert metrics_model.get_count("TOTAL") == 5
+        assert metrics_model.get_count("INFO") == 2
+        # Evict the first two entries (1 INFO, 1 WARNING)
+        metrics_model.decrement_batch(sample_entries[:2])
+        assert metrics_model.get_count("TOTAL") == 3
+        assert metrics_model.get_count("INFO") == 1
+        assert metrics_model.get_count("WARNING") == 0
+
+    def test_custom_level_included_in_checked_levels_and_all_counts(
+        self, metrics_model
+    ):
+        """Test that a dynamically added custom level is checked and included in get_all_counts."""
+        # Uncheck DEBUG first so filtering is active (get_checked_levels() is a set)
+        debug_item, _ = metrics_model._metrics_items["DEBUG"]
+        debug_item.setCheckState(Qt.CheckState.Unchecked)
+        # Now increment a brand-new custom level "QUEST"
+        metrics_model.increment("QUEST", 2)
+        checked = metrics_model.get_checked_levels()
+        assert checked is not None
+        assert "QUEST" in checked
+        assert metrics_model.get_all_counts()["QUEST"] == 2
 
 
 class TestLogFilterModel:

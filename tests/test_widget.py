@@ -1,6 +1,7 @@
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QGuiApplication
 
+from logview import LogEntry, LogViewerWidget
 from logview.model import LogMetricsModel
 
 
@@ -26,6 +27,8 @@ class TestLogViewerWidget:
         for entry in sample_entries:
             viewer.log_received.emit(entry)
 
+        viewer.flush_pending_logs()
+
         assert viewer.table_model.rowCount() == len(sample_entries)
         assert viewer.filter_model.rowCount() == len(sample_entries)
 
@@ -44,12 +47,13 @@ class TestLogViewerWidget:
         """Test typing in filter_edit filters rows and updates status label."""
         for entry in sample_entries:
             viewer.handle_log(entry)
-
+        viewer.flush_pending_logs()
         viewer.filter_edit.setText("redis")
+        viewer._apply_text_filter()
         assert viewer.filter_model.rowCount() == 1
         assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
-
         viewer.filter_edit.clear()
+        viewer._apply_text_filter()
         assert viewer.filter_model.rowCount() == 5
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
@@ -58,6 +62,7 @@ class TestLogViewerWidget:
         for entry in sample_entries:
             viewer.handle_log(entry)
 
+        viewer.flush_pending_logs()
         # Uncheck INFO (2 entries in sample_entries are INFO)
         info_item, _ = viewer.metrics_model._metrics_items["INFO"]
         info_item.setCheckState(Qt.CheckState.Unchecked)
@@ -78,6 +83,8 @@ class TestLogViewerWidget:
         """Test clicking the Clear button clears table rows and resets counters."""
         for entry in sample_entries:
             viewer.handle_log(entry)
+
+        viewer.flush_pending_logs()
 
         assert viewer.table_model.rowCount() == 5
 
@@ -103,6 +110,8 @@ class TestLogViewerWidget:
         for entry in sample_entries:
             viewer.handle_log(entry)
 
+        viewer.flush_pending_logs()
+
         # Select the first row (index 0) in log_table
         first_row_index = viewer.filter_model.index(0, 0)
         viewer.log_table.selectionModel().select(
@@ -126,3 +135,30 @@ class TestLogViewerWidget:
             + "User login user=nicky"
         )
         assert clipboard.text() == expected_row
+
+    def test_timer_coalesces_live_logs_automatically(
+        self, viewer, sample_entries, qtbot
+    ):
+        """Test that _flush_timer automatically flushes buffered logs after 16ms."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        # Immediately after handle_log, entries are still buffered in _pending_logs
+        assert len(viewer._pending_logs) == 5
+        assert viewer.table_model.rowCount() == 0
+        # Wait for the 16ms QTimer to fire automatically
+        qtbot.waitUntil(lambda: viewer.table_model.rowCount() == 5, timeout=500)
+        assert viewer._pending_logs == []
+        assert viewer.get_metrics_summary()["TOTAL"] == 5
+
+    def test_max_entries_keeps_table_and_sidebar_metrics_synced(self, qtbot):
+        """Test that when max_entries evicts old logs, sidebar TOTAL stays synced."""
+        widget = LogViewerWidget(max_entries=10)
+        qtbot.addWidget(widget)
+        for i in range(15):
+            widget.handle_log(
+                LogEntry(timestamp="10:00:00", level="INFO", message=f"Log {i}")
+            )
+        widget.flush_pending_logs()
+        assert widget.table_model.rowCount() == 10
+        assert widget.get_metrics_summary()["TOTAL"] == 10
+        assert widget.get_metrics_summary()["INFO"] == 10

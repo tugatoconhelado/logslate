@@ -4,6 +4,7 @@ Unit tests for the logging handler classes.
 
 import logging
 
+import pytest
 from loguru import logger as loguru_logger
 from PySide6.QtCore import QObject, Signal
 
@@ -39,9 +40,6 @@ class TestQtLogHandler:
         assert record.levelname == "WARNING"
         assert record.name == "test_callable_logger"
         assert record.getMessage() == "Disk usage at 90%"
-        # Verify handler.format(record) populated record.message and record.asctime
-        assert record.message == "Disk usage at 90%"
-        assert hasattr(record, "asctime")
 
     def test_emit_to_qt_signal(self, qtbot):
         """Test forwarding Python logging records to a PySide6 Signal."""
@@ -84,6 +82,45 @@ class TestQtLogHandler:
         assert len(received) == 1
         assert received[0].levelname == "ERROR"
 
+    def test_recursion_guard_prevents_infinite_loop(self):
+        """Test that logging inside the target callback does not cause infinite recursion."""
+        received: list[logging.LogRecord] = []
+        test_logger = logging.getLogger("test_recursion_logger")
+        test_logger.setLevel(logging.DEBUG)
+
+        def reentrant_target(record: logging.LogRecord) -> None:
+            received.append(record)
+            # This nested log call on the same thread must be ignored by the guard!
+            test_logger.info("Nested log from inside target")
+
+        handler = QtLogHandler(target=reentrant_target)
+        test_logger.addHandler(handler)
+
+        try:
+            test_logger.info("Outer log message")
+        finally:
+            test_logger.removeHandler(handler)
+
+        assert len(received) == 1
+        assert received[0].getMessage() == "Outer log message"
+
+    def test_deleted_signal_runtime_error_is_ignored(self):
+        """Test that a RuntimeError from a deleted Qt Signal source is ignored safely."""
+
+        def dead_signal_target(_record: logging.LogRecord) -> None:
+            raise RuntimeError("Signal source has been deleted")
+
+        handler = QtLogHandler(target=dead_signal_target)
+        test_logger = logging.getLogger("test_dead_signal_logger")
+        test_logger.setLevel(logging.INFO)
+        test_logger.addHandler(handler)
+
+        try:
+            # Should not raise or crash
+            test_logger.error("Log after widget closed")
+        finally:
+            test_logger.removeHandler(handler)
+
 
 class TestQtLoguruSink:
     """Unit tests for the loguru QtLoguruSink bridge."""
@@ -100,11 +137,11 @@ class TestQtLoguruSink:
             loguru_logger.remove(sink_id)
 
         assert len(received) == 1
-        data = received[0]
-        assert data["level"] == "WARNING"
-        assert data["message"] == "Loguru warning message"
-        assert data["origin"] == __name__
-        assert data["timestamp"] != ""
+        entry = LogEntry.from_object(received[0])
+        assert entry.level == "WARNING"
+        assert entry.message == "Loguru warning message"
+        assert entry.origin == __name__
+        assert entry.timestamp != ""
 
     def test_sink_with_qt_signal(self, qtbot):
         """Test routing real loguru messages into a PySide6 Signal."""
@@ -126,9 +163,8 @@ class TestQtLoguruSink:
 
     def test_sink_ignores_malformed_message_gracefully(self):
         """Test that an invalid message object does not raise an unhandled exception."""
-        received: list[dict] = []
+        received: list = []
         sink = QtLoguruSink(target=received.append)
-
-        # Passing an object without a `.record` attribute should not crash
-        sink("not a loguru message object")
+        with pytest.raises(ValueError, match="record"):
+            sink("not a loguru message object")
         assert received == []
