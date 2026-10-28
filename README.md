@@ -1,81 +1,128 @@
-# Log Viewer & Navigator (PySide6 Component)
+# Log Viewer & Navigator
 
-A production-ready, highly modular log viewer and navigator component implemented in Python using **PySide6**. Designed by Principal Python & PySide GUI architectural standards, it runs seamlessly as an **independent standalone desktop application** or can be dropped into an existing PySide6 application layout as a standard `QWidget` with zero layout margin conflicts.
+A modular log viewer and navigator component
+implemented in Python using **PySide6**. Designed by Principal Python & PySide
+GUI architectural standards, it runs seamlessly as an **independent standalone
+desktop application** or can be dropped into an existing PySide6 application
+layout as a standard `QWidget` with zero layout margin conflicts.
 
 ---
 
-## Key Architectural Highlights
+## Key Features
 
-### 1. Dual-Input Pipeline (Unified Interface)
-- **Signal Update Mode (`log_received = Signal(object)`)**: Thread-safe custom Qt Signal that accepts standard Python `logging.LogRecord` objects, dictionaries (e.g. `{"level": "ERROR", "message": "..."}`), normalized `LogEntry` instances, or raw strings to populate the view instantly without freezing the UI.
-- **Python Standard Logging Integration (`QtLogHandler`)**: A custom `logging.Handler` subclass (`QtLogHandler`) that bridges any standard Python `logger` pipeline directly into the widget's Qt signal in a thread-safe manner.
-- **File Load Mode (`LogFileReaderThread`)**: Asynchronous, chunked `.log` and `.txt` file reader using a background `QThread` with robust multiline stack trace parsing and exception handling (`FileNotFoundError`, `PermissionError`, `UnicodeDecodeError`, `OSError`).
+### 1. Unified Input Pipeline
 
-### 2. Model/View Optimization
-- **`LogTableModel` (`QStandardItemModel`)**: High-performance tabular model backing `Timestamp`, `Level`, and `Message` columns with batch row insertion and severity visual anchors.
-- **`LogFilterProxyModel` (`QSortFilterProxyModel`)**: Hardware-accelerated text and regex filtering across **all columns** (Timestamp, Level, Message) and severity level filtering. **Zero manual row loops** are performed during filtering—relying entirely on Qt's C++ proxy model layer.
-- **`LogMetricsModel` (`QStandardItemModel`)**: Powers the interactive left sidebar (`QTreeView`) displaying dynamic real-time counts for `TOTAL`, `CRITICAL`, `ERROR`, `WARNING`, `INFO`, and `DEBUG`.
+- **Standard Python `logging` (`QtLogHandler`)**: Thread-safe `logging.Handler`
+  that forwards `LogRecord` objects (including formatted exception tracebacks)
+  into the Qt event loop.
+- **Loguru Integration (`QtLoguruSink`)**: Custom sink for
+  `loguru.logger.add(...)` supporting custom levels, origins, and exception
+  tracebacks.
+- **Direct Signal Ingestion (`viewer.log_received`)**: Accepts
+  `logging.LogRecord`, Loguru `Message`, `dict`, `LogEntry`, or raw `str`
+  objects from any background thread.
+- **Async File Loader (`LogFileReaderThread` & `LogParser`)**: Background
+  `QThread` reader for `.log`, `.txt`, and `.jsonl` (NDJSON / Loguru
+  serialized) files with multi-line stack trace stitching and custom regex
+  pattern registration.
 
-### 3. UI Layout & UX Components
-- **Top Bar**: Live Text/Regex filter `QLineEdit`, "Open Log File..." `QPushButton`, "Clear" button, and "Auto-scroll" checkbox.
-- **Central Workspace (`QSplitter`)**: Resizable splitter dividing the left metrics sidebar and right main `QTableView`. Clicking a severity row in the sidebar instantly filters the main table to that severity.
-- **Visual Anchors**: Every cell in a row is styled via `Qt.ItemDataRole.BackgroundRole` and `Qt.ItemDataRole.ForegroundRole` with high-legibility severity color pairings (e.g., ruby red for `CRITICAL`, soft pink-red for `ERROR`, amber for `WARNING`, crisp slate-blue for `INFO`).
-- **Clean Layout Isolation**: The top-level layout inside `LogViewerWidget` enforces zero margins (`setContentsMargins(0, 0, 0, 0)`), ensuring perfect nesting when embedded inside another widget, dialog, or dock area.
+### 2. High-Throughput Architecture & Memory Safety
+
+- **Virtual `LogTableModel` (`QAbstractTableModel`)**: Stores lightweight
+  `LogEntry` dataclasses in a bounded ring buffer (`max_entries`, default
+  `10,000`) with `O(1)` fixed `24px` row heights and lazy cell evaluation.
+- **60 FPS UI Coalescing & Debounced Search**: Buffers high-frequency live
+  logs into `16ms` batch flushes and debounces regex search input (`150ms`)
+  compiled via Python's `re` engine.
+- **Zero Frame-Reference Leaks**: Formats exception tracebacks at ingestion
+  time and drops raw `tb_frame` references so local variables in worker threads
+  are garbage-collected immediately.
+
+### 3. Interactive Navigation & Workbench UX
+
+- **Sidebar Level & Origin Tree (`LogMetricsModel`)**: Real-time counters and
+  tri-state checkboxes to filter by severity (`TOTAL` -> `TRACE`...`CRITICAL` +
+  custom levels) and logger/module origin (`ORIGINS` -> per-module checkboxes).
+- **Inline Row Expansion**: Double-click any multi-line traceback or long
+  single-line log to toggle full word-wrapped row height.
+- **Smart Auto-Scroll**: Automatically pauses `Auto-scroll` when scrolling up
+  to inspect older logs and resumes when scrolling back to the bottom.
+- **Export & Clipboard**: Right-click context menu and `Ctrl+C` shortcut to
+  copy messages/rows or export selected rows to `.log`, `.txt`, `.jsonl`, or
+  `.csv` via `LogExporter`.
+- **Host App Integration**: Configurable toolbar/sidebar visibility flags,
+  `alert_logged` signal on `ERROR`/`CRITICAL` events, and `add_marker()` for
+  visual dividers.
 
 ---
 
 ## Quickstart
 
-### Running Standalone Demo
-You can launch the component as an independent application with a live simulation stream:
+### Run Standalone Demo
+
+You can launch the component as an independent application with a live
+simulation stream:
 
 ```bash
+uv run python -m logview
+
 # Execute via module flag
 python -m logview
-
-# Or run the viewer script directly
-python src/logview/viewer.py
 ```
 
-### Embedding in an Existing PySide6 Application
+### Embedding in a Host PySide6 Application
 
 ```python
-import sys
 import logging
-from PySide6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget, QPushButton
-from logview import LogViewerWidget, QtLogHandler
+from loguru import logger
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDockWidget, QMainWindow
+from logview import LogViewerWidget, QtLogHandler, QtLoguruSink, LogSeverity
 
-class MyMainApp(QMainWindow):
+class WorkbenchWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("My Application with Embedded Log Viewer")
-        self.resize(1000, 600)
 
-        # Central container
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        
-        # Instantiate LogViewerWidget
-        self.log_viewer = LogViewerWidget()
-        layout.addWidget(self.log_viewer)
-        
-        self.setCentralWidget(central)
+        # 1. Create and configure the embedded LogViewerWidget
+        self.log_viewer = LogViewerWidget(
+            max_entries=25_000,
+            show_open_button=False,  # Hide file open button in embedded mode
+            show_sidebar=True,
+        )
 
-        # Hook up Python standard logging to the viewer!
+        # 2. Place inside a bottom QDockWidget
+        log_dock = QDockWidget("System Logs", self)
+        log_dock.setWidget(self.log_viewer)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, log_dock)
+
+        # 3. Connect standard Python logging (or Loguru)
         qt_handler = QtLogHandler(self.log_viewer.log_received)
         logging.getLogger().addHandler(qt_handler)
-        logging.getLogger().setLevel(logging.DEBUG)
 
-        # Log some messages
-        logging.info("Application initialized successfully.")
-        logging.warning("Memory usage is slightly elevated.")
-        logging.error("Failed to connect to secondary database.")
+        # Or with Loguru:
+        logger.add(QtLoguruSink(self.log_viewer.log_received), level="TRACE")
 
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    win = MyMainApp()
-    win.show()
-    sys.exit(app.exec())
+        # 4. Optional: Listen for background ERROR / CRITICAL alerts
+        self.log_viewer.alert_logged.connect(
+            lambda entry: log_dock.setWindowTitle(f"System Logs (⚠ {entry.level})")
+        )
+
+        # 5. Optional: Insert visual markers
+        self.log_viewer.add_marker("Session #1 Started")
+```
+
+### Registering custom levels and file regex patterns
+
+```python
+from logview import LogSeverity, LogParser
+
+# Register a custom severity level color (Catppuccin palette or hex)
+LogSeverity.register_level("AUDIT", "#cba6f7")
+
+# Register a custom log file regex pattern for LogFileReaderThread
+LogParser.register_pattern(
+    r"^(?P<timestamp>\S+)\s+(?P<origin>\S+)\s+(?P<level>\w+):\s+(?P<message>.*)$"
+)
 ```
 
 ---
@@ -85,15 +132,5 @@ if __name__ == "__main__":
 The package includes a comprehensive automated test suite (`pytest` + `pytest-qt`):
 
 ```bash
-QT_QPA_PLATFORM=offscreen pytest -v
+uv run pytest -v
 ```
-
-All tests execute headless and test:
-- Severity color palettes & normalization
-- Dataclass conversions (`LogRecord`, `dict`, `str`)
-- Model batch insertion and custom color roles
-- Regex proxy model filtering without row loops
-- Interactive sidebar metrics counters
-- Asynchronous chunked `.log` file reading & multiline Python traceback parsing
-- Graceful exception handling for file I/O
-- Clean layout margin isolation (`0, 0, 0, 0`)

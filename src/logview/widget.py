@@ -245,6 +245,9 @@ class LogViewerWidget(QWidget):
         self.metrics_model.checked_levels_changed.connect(
             self._on_checked_levels_changed
         )
+        self.metrics_model.checked_origins_changed.connect(
+            self._on_checked_origins_changed
+        )
 
         self.log_table.verticalScrollBar().valueChanged.connect(
             self._check_smart_auto_scroll
@@ -420,6 +423,14 @@ class LogViewerWidget(QWidget):
     def _on_filter_text_changed(self, _text: str) -> None:
         """Restart the debounce timer when the user types in the filter box."""
         self._filter_timer.start()
+
+    @Slot(object)
+    def _on_checked_origins_changed(
+        self, allowed_origins: set[str] | None
+    ) -> None:
+        """Update table filter when sidebar origin checkboxes change."""
+        self.filter_model.set_allowed_origins(allowed_origins)
+        self._update_status()
 
     @Slot()
     def _apply_text_filter(self) -> None:

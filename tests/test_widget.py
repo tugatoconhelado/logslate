@@ -240,3 +240,47 @@ class TestLogViewerWidget:
         assert (
             viewer.status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
         )
+
+    def test_alert_logged_signal_emits_on_error_and_critical(
+        self, viewer, sample_entries
+    ):
+        """Test that alert_logged emits only for ERROR and CRITICAL entries."""
+        alerts: list[LogEntry] = []
+        viewer.alert_logged.connect(alerts.append)
+
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        # sample_entries has 1 ERROR entry
+        assert len(alerts) == 1
+        assert alerts[0].level == "ERROR"
+
+    def test_add_marker_inserts_marker_entry(self, viewer):
+        """Test that add_marker inserts a session marker row."""
+        viewer.add_marker("Scan #1")
+        viewer.flush_pending_logs()
+
+        assert viewer.table_model.rowCount() == 1
+        entry = viewer.table_model.get_entry(0)
+        assert entry.level == "MARKER"
+        assert entry.origin == "session"
+        assert "Scan #1" in entry.message
+
+    def test_sidebar_origin_checkbox_filters_by_origin(
+        self, viewer, sample_entries
+    ):
+        """Test unchecking an origin in the sidebar filters out that module's logs."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        # sample_entries has 5 logs; 1 is from "auth_service"
+        auth_item, _ = viewer.metrics_model._origin_items["auth_service"]
+        auth_item.setCheckState(Qt.CheckState.Unchecked)
+        assert viewer.filter_model.rowCount() == 4
+
+        # Re-check ORIGINS root item to restore all origins
+        origins_root, _ = viewer.metrics_model._origin_items["ORIGINS"]
+        origins_root.setCheckState(Qt.CheckState.Checked)
+        assert viewer.filter_model.rowCount() == 5
