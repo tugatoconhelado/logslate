@@ -10,4 +10,6 @@ wheels/
 .venv
 
 
-.DS_Store
+*.DS_Store
+.coverage
+state.md
