@@ -33,7 +33,7 @@ class QtLoguruSink:
         ----------
         target : SignalInstance | Callable[[Any], None]
             Typically a PySide6 `Signal(object)` (like `log_viewer.log_received`),
-            or any callable that accepts a single `dict` parameter.
+            or any callable that accepts a single `loguru.Message` parameter.
         """
         self._target = target
         self._local = threading.local()

@@ -115,8 +115,13 @@ class LogParser:
     @classmethod
     def register_pattern(cls, pattern: str | re.Pattern[str]) -> None:
         """
-        Register a custom regex pattern with named groups:
-        (?P<timestamp>...), (?P<level>...), (?P<origin>...), (?P<message>...)
+        Register a custom regex pattern evaluated before default patterns.
+
+        Parameters
+        ----------
+        pattern : str | re.Pattern[str]
+            Regex pattern containing named groups:
+            `(?P<timestamp>...)`, `(?P<level>...)`, `(?P<origin>...)`, `(?P<message>...)`.
         """
         compiled = (
             re.compile(pattern, re.IGNORECASE)

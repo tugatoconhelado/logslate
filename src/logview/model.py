@@ -117,6 +117,8 @@ class LogEntry:
         String timestamp of the log event.
     level : str
         Normalized severity level string.
+    origin : str, optional
+            Logger name or module identifier, by default "".
     message : str
         Log message content.
     raw : Any, optional
@@ -350,6 +352,11 @@ class LogTableModel(QAbstractTableModel):
         """
         Append a single LogEntry row to the model.
 
+        Parameters
+        ----------
+        log: Any
+            A LogEntry instance, logging.LogRecord, dict, or raw string.
+
         Returns
         ----------
         entry : LogEntry
@@ -514,6 +521,14 @@ class LogTableModel(QAbstractTableModel):
 
 
 class LogMetricsModel(QStandardItemModel):
+    """
+    Hierarchical metrics and filter model backing the sidebar QTreeView.
+
+    Maintains real-time counts and tri-state checkboxes for:
+    - Root node 'TOTAL': child rows for standard/custom severity levels.
+    - Root node 'ORIGINS': dynamically populated child rows for each logger/module.
+    """
+
     LEVELS: ClassVar[list[str]] = [
         "TOTAL",
         "TRACE",
@@ -624,7 +639,7 @@ class LogMetricsModel(QStandardItemModel):
         self._origin_items[origin] = (orig_item, count_item)
 
     def _on_item_changed(self, item: QStandardItem) -> None:
-        """Synchronize parent/child checkbox states and emit checked levels."""
+        """Synchronize checkbox states and emit checked levels or origins."""
         if self._updating_checks or item.column() != 0:
             return
 
@@ -918,7 +933,7 @@ class LogFilterModel(QSortFilterProxyModel):
         source_parent: QModelIndex | QPersistentModelIndex,
     ) -> bool:
         """
-        Override Qt's proxy filter method to evaluate level and regex across columns.
+        Evaluate severity level, module origin, and regex filter for a source row.
 
         Parameters
         ----------

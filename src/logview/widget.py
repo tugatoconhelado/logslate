@@ -61,6 +61,27 @@ class LogViewerWidget(QWidget):
         show_toolbar: bool = True,
         show_statusbar: bool = True,
     ) -> None:
+        """
+        Initialize the Log Viewer widget.
+
+        Parameters
+        ----------
+        parent : QWidget | None, optional
+            Parent widget, by default None.
+        max_entries : int, default=10_000
+            Maximum number of log entries to retain in the ring buffer.
+            Oldest entries are evicted once this limit is reached.
+        show_open_button : bool, default=True
+            Whether to display the 'Open' log file button in the toolbar.
+        show_clear_button : bool, default=True
+            Whether to display the 'Clear' button in the toolbar.
+        show_sidebar : bool, default=True
+            Whether to display the left severity/origin metrics tree sidebar.
+        show_toolbar : bool, default=True
+            Whether to display the entire top filter/action toolbar.
+        show_statusbar : bool, default=True
+            Whether to display the bottom status bar.
+        """
         super().__init__(parent)
 
         self._reader_thread: LogFileReaderThread | None = None
@@ -338,8 +359,14 @@ class LogViewerWidget(QWidget):
             self.status_lbl.setText(f"Showing {filtered:,} of {total:,} logs")
 
     def add_marker(self, label: str = "Marker") -> None:
-        """Insert a visual separator row into the log stream."""
-        ts: str = datetime.datetime.now(datetime.UTC).strftime(
+        """
+        Insert a visual separator row into the log stream.
+        Parameters
+        ----------
+        label : str, default="Marker"
+            Descriptive text label displayed inside the separator row.
+        """
+        ts: str = datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%d %H:%M:%S.%f"
         )[:-3]
         entry = LogEntry(
@@ -443,12 +470,12 @@ class LogViewerWidget(QWidget):
 
     def _create_context_menu(self, pos: Any) -> None:
         """
-        Displat context menu on right-click in the log table view.
+        Display context menu on right-click in the log table view.
 
         Parameters
         ----------
         pos: Any
-            Mouseposition in the viewport
+            Mouse position in the viewport
         """
         menu = QMenu(self)
         has_selection: bool = bool(
@@ -575,7 +602,9 @@ class LogViewerWidget(QWidget):
 
     @Slot(QModelIndex)
     def _toggle_row_expansion(self, proxy_index: QModelIndex) -> None:
-        """Toggle a multiline log row between full message and single-line summary."""
+        """
+        Toggle a log row between full wrapped/multiline height and single-line summary.
+        """
         if not proxy_index.isValid():
             return
 
