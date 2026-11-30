@@ -1,14 +1,18 @@
 """
-handler.py - Standard logging bridge for the Log Viewer component.
+Thread-safe logging bridges for routing Python and Loguru logs into Qt.
 
-This module provides QtLogHandler, a custom logging.Handler subclass
-designed to bridge standard Python `logging` directly into a Qt Signal
-or callable in a thread-safe manner.
+This module provides:
+
+- ``QtLogHandler``: A ``logging.Handler`` subclass forwarding standard
+  ``logging.LogRecord`` objects into a Qt signal or callable.
+- ``QtLoguruSink``: A callable sink forwarding Loguru ``Message`` objects into
+  a Qt signal or callable without requiring a runtime ``loguru`` import.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -70,7 +74,7 @@ class QtLoguruSink:
         except Exception:
             # Prevent infinite recursion if the emission target itself
             # attempts to log an error via standard logging.
-            print("Failed to emit loguru message to target.")
+            sys.stderr.write("Failed to emit loguru message to target.\n")
 
         finally:
             self._local.in_emit = False

@@ -76,6 +76,12 @@ class TestLogEntry:
         assert "ZeroDivisionError: division by zero" in entry.message
         assert entry.raw is None
 
+    def test_from_object_with_dict_preserves_zero_levelno(self):
+        """Test that levelno=0 (logging.NOTSET) is not skipped by dict lookup."""
+        entry = LogEntry.from_object({"levelno": 0, "message": "Zero level"})
+        assert entry.level == "NOTSET"
+        assert entry.message == "Zero level"
+
 
 class TestLogTableModel:
     """Unit tests for the LogTableModel class."""
@@ -194,6 +200,13 @@ class TestLogTableModel:
             table_model.data(msg_idx, Qt.ItemDataRole.DisplayRole)
             == "Line 1   [+2 lines]"
         )
+
+    def test_toggle_expansion_out_of_bounds_returns_false(self, table_model):
+        """Test that out-of-bounds row indices are safely ignored."""
+        assert table_model.toggle_expansion(-1) is False
+        assert table_model.toggle_expansion(0) is False
+        assert table_model.toggle_expansion(99) is False
+        assert table_model._expanded_rows == set()
 
 
 class TestLogMetricsModel:
@@ -388,3 +401,63 @@ class TestLogFilterModel:
             filter_model.data(filter_model.index(0, LogTableModel.COL_MSG))
             == "Database replication lag exceeded critical threshold"
         )
+
+    def test_set_allowed_levels_normalizes_case_and_aliases(self, filter_model):
+        """Test that set_allowed_levels normalizes lowercase names and aliases."""
+        filter_model.set_allowed_levels({"info", "warn"})
+        assert filter_model.rowCount() == 3
+
+
+class TestLogMetricsModelFixes:
+    """Regression tests for LogMetricsModel signals, tri-state sync, and guards."""
+
+    def test_dynamic_level_and_origin_emit_signal_only_once(self, metrics_model):
+        """Adding a new custom level or origin emits checked_*_changed once."""
+        level_emissions: list[set[str] | None] = []
+        origin_emissions: list[set[str] | None] = []
+        metrics_model.checked_levels_changed.connect(level_emissions.append)
+        metrics_model.checked_origins_changed.connect(origin_emissions.append)
+
+        metrics_model.increment("AUDIT", 1)
+        metrics_model.increment_origin("mod_a", 1)
+
+        assert len(level_emissions) == 1
+        assert len(origin_emissions) == 1
+
+    def test_dynamic_child_inherits_unchecked_when_root_unchecked(self, metrics_model):
+        """New children inherit Unchecked when TOTAL or ORIGINS root is Unchecked."""
+        total_root, _ = metrics_model._metrics_items["TOTAL"]
+        total_root.setCheckState(Qt.CheckState.Unchecked)
+
+        metrics_model.increment("AUDIT", 1)
+        audit_item, _ = metrics_model._metrics_items["AUDIT"]
+        assert audit_item.checkState() == Qt.CheckState.Unchecked
+        assert total_root.checkState() == Qt.CheckState.Unchecked
+        assert metrics_model.get_checked_levels() == set()
+
+        origins_root, _ = metrics_model._origin_items["ORIGINS"]
+        origins_root.setCheckState(Qt.CheckState.Unchecked)
+
+        metrics_model.increment_origin("mod_a", 1)
+        mod_item, _ = metrics_model._origin_items["mod_a"]
+        assert mod_item.checkState() == Qt.CheckState.Unchecked
+        assert origins_root.checkState() == Qt.CheckState.Unchecked
+        assert metrics_model.get_checked_origins() == set()
+
+    def test_root_keys_ignored_and_counts_clamped_at_zero(self, metrics_model):
+        """TOTAL/ORIGINS collisions are ignored and decrements clamp at zero."""
+        metrics_model.increment("TOTAL", 5)
+        assert metrics_model.get_count("TOTAL") == 0
+
+        metrics_model.increment_origin("ORIGINS", 5)
+        assert metrics_model._origin_counts["ORIGINS"] == 0
+
+        metrics_model.increment("INFO", 1)
+        metrics_model.increment("INFO", -10)
+        assert metrics_model.get_count("INFO") == 0
+        assert metrics_model.get_count("TOTAL") == 0
+
+        metrics_model.increment_origin("mod_a", 1)
+        metrics_model.increment_origin("mod_a", -10)
+        assert metrics_model._origin_counts["mod_a"] == 0
+        assert metrics_model._origin_counts["ORIGINS"] == 0

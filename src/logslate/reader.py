@@ -372,8 +372,18 @@ class LogFileReaderThread(QThread):
         self._is_cancelled = False
 
     def cancel(self) -> None:
-        """Request early cancellation of the background file read."""
+        """
+        Request early cancellation of the background file read.
+
+        Sets both the internal cancellation flag (for pre-start cancellation)
+        and Qt's thread-safe interruption flag via ``requestInterruption()``.
+        """
         self._is_cancelled = True
+        self.requestInterruption()
+
+    def _should_stop(self) -> bool:
+        """Return whether cancellation or Qt thread interruption was requested."""
+        return self._is_cancelled or self.isInterruptionRequested()
 
     def run(self) -> None:
         """
@@ -408,7 +418,7 @@ class LogFileReaderThread(QThread):
                 "r", encoding="utf-8", errors="replace"
             ) as file_handle:
                 for line in file_handle:
-                    if self._is_cancelled:
+                    if self._should_stop():
                         break
 
                     lines_read += 1
@@ -438,12 +448,12 @@ class LogFileReaderThread(QThread):
                         current_is_structured = not is_continuation
 
                 # Append any remaining final entry
-                if current_entry is not None and not self._is_cancelled:
+                if current_entry is not None and not self._should_stop():
                     chunk.append(current_entry)
                     total_entries += 1
 
                 # Emit final chunk if non-empty
-                if chunk and not self._is_cancelled:
+                if chunk and not self._should_stop():
                     self.chunk_ready.emit(list(chunk))
                     self.progress_updated.emit(lines_read, total_bytes_read)
                     chunk.clear()
@@ -462,5 +472,5 @@ class LogFileReaderThread(QThread):
             )
             return
 
-        if not self._is_cancelled:
+        if not self._should_stop():
             self.finished_reading.emit(total_entries)

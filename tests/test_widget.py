@@ -273,3 +273,170 @@ class TestLogViewerWidget:
         origins_root, _ = viewer.metrics_model._origin_items["ORIGINS"]
         origins_root.setCheckState(Qt.CheckState.Checked)
         assert viewer.filter_model.rowCount() == 5
+
+    def test_open_shortcut_is_widget_scoped_and_respects_visibility(
+        self, qtbot, monkeypatch
+    ):
+        """Ctrl+O uses WidgetWithChildrenShortcut and ignores hidden open_btn."""
+        called: list[bool] = []
+        widget = LogViewerWidget(show_open_button=False)
+        qtbot.addWidget(widget)
+        monkeypatch.setattr(
+            widget, "_on_open_file_clicked", lambda: called.append(True)
+        )
+
+        assert (
+            widget.open_file_shortcut.context()
+            == Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        widget._on_open_shortcut_activated()
+        assert called == []
+
+        widget.set_open_button_visible(True)
+        widget._on_open_shortcut_activated()
+        assert called == [True]
+
+    def test_copy_selected_rows_preserves_ascending_row_order(
+        self, viewer, sample_entries
+    ):
+        """Copying rows selected out of order outputs them in ascending row order."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        sel_model = viewer.log_table.selectionModel()
+        flags = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        # Select row 3 first, then row 0
+        sel_model.select(viewer.filter_model.index(3, 0), flags)
+        sel_model.select(viewer.filter_model.index(0, 0), flags)
+
+        viewer._copy_selected_messages()
+        copied = QGuiApplication.clipboard().text().splitlines()
+        assert copied == [
+            sample_entries[0].message,
+            sample_entries[3].message,
+        ]
+
+    def test_add_marker_uses_local_time(self, viewer):
+        """Test that add_marker stamps entries using local time, not UTC."""
+        import datetime
+
+        before = datetime.datetime.now().replace(microsecond=0)
+        viewer.add_marker("Local Check")
+        viewer.flush_pending_logs()
+        after = datetime.datetime.now()
+
+        entry = viewer.table_model.get_entry(0)
+        assert entry is not None
+        parsed = datetime.datetime.strptime(entry.timestamp, "%Y-%m-%d %H:%M:%S.%f")
+        assert before <= parsed <= after + datetime.timedelta(seconds=1)
+
+    def test_load_log_file_rejects_directory_synchronously(self, viewer, tmp_path):
+        """Passing a directory to load_log_file emits file_load_error immediately."""
+        errors: list[str] = []
+        started: list[str] = []
+        viewer.file_load_error.connect(errors.append)
+        viewer.file_load_started.connect(started.append)
+
+        viewer.load_log_file(tmp_path)
+        assert started == []
+        assert len(errors) == 1
+        assert "not a regular file" in errors[0].lower()
+
+    def test_load_log_file_and_shutdown_cleans_up_thread(self, viewer, tmp_path, qtbot):
+        """Loading a valid file populates entries and shutdown() is safe."""
+        log_file = tmp_path / "sample.log"
+        log_file.write_text(
+            "2024-06-01 10:00:00 - INFO - Line 1\n"
+            "2024-06-01 10:00:01 - ERROR - Line 2\n",
+            encoding="utf-8",
+        )
+
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000) as blocker:
+            viewer.load_log_file(log_file)
+
+        assert blocker.args == [2]
+        assert viewer.table_model.rowCount() == 2
+        assert viewer.open_btn.isEnabled() is True
+
+        # Calling shutdown multiple times (e.g., on close + aboutToQuit) is safe
+        viewer.shutdown()
+        viewer.shutdown()
+
+    def test_initial_status_label_matches_empty_state(self, viewer):
+        """Initial empty status label matches post-clear 'No logs loaded' text."""
+        assert viewer.status_lbl.text() == "No logs loaded"
+
+    def test_expanded_row_height_resyncs_across_filtering_and_clear(self, viewer):
+        """Expanded row height follows its entry across filter changes and clears."""
+        viewer.resize(800, 400)
+        multiline_msg = "Crash header\nLine 2\nLine 3\nLine 4\nLine 5"
+        entries = [
+            LogEntry(timestamp="10:00:00", level="INFO", message="Server started"),
+            LogEntry(timestamp="10:00:01", level="INFO", message="User logged in"),
+            LogEntry(timestamp="10:00:02", level="ERROR", message=multiline_msg),
+            LogEntry(timestamp="10:00:03", level="INFO", message="Health check ok"),
+        ]
+        for entry in entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        default_h = viewer._default_row_height
+        # Expand row 2 (the multi-line ERROR entry)
+        viewer._toggle_row_expansion(viewer.filter_model.index(2, 0))
+        expanded_h = viewer.log_table.rowHeight(2)
+        assert expanded_h > default_h
+        assert viewer._sized_proxy_rows == {2: 2}
+
+        # Filter to ERROR -> expanded entry moves from visual row 2 to visual row 0
+        viewer.filter_model.set_allowed_levels({"ERROR"})
+        assert viewer.filter_model.rowCount() == 1
+        assert viewer.log_table.rowHeight(0) > default_h
+        assert viewer._sized_proxy_rows == {0: 2}
+
+        # Filter to INFO -> ERROR is hidden; all visible rows must be default height
+        viewer.filter_model.set_allowed_levels({"INFO"})
+        assert viewer.filter_model.rowCount() == 3
+        for row in range(3):
+            assert viewer.log_table.rowHeight(row) == default_h
+        assert viewer._sized_proxy_rows == {}
+
+        # Clear filter -> row 2 is expanded again and row 0 stays default height
+        viewer.filter_model.set_allowed_levels(None)
+        assert viewer.log_table.rowHeight(0) == default_h
+        assert viewer.log_table.rowHeight(2) > default_h
+        assert viewer._sized_proxy_rows == {2: 2}
+
+        # Clear table resets tracking
+        viewer.clear_table()
+        assert viewer._sized_proxy_rows == {}
+
+    def test_expanded_row_height_resyncs_on_eviction(self, qtbot):
+        """Ring-buffer eviction shifts tall row height to the entry's new row."""
+        widget = LogViewerWidget(max_entries=10)
+        qtbot.addWidget(widget)
+        widget.resize(800, 400)
+
+        for i in range(10):
+            msg = f"Line {i}\nDetail 1\nDetail 2\nDetail 3" if i == 5 else f"Log {i}"
+            widget.handle_log(LogEntry(timestamp="10:00:00", level="INFO", message=msg))
+        widget.flush_pending_logs()
+
+        default_h = widget._default_row_height
+        widget._toggle_row_expansion(widget.filter_model.index(5, 0))
+        assert widget.log_table.rowHeight(5) > default_h
+        assert widget._sized_proxy_rows == {5: 5}
+
+        # Push 2 more entries -> evicts rows 0..1, shifting row 5 to row 3
+        for i in range(2):
+            widget.handle_log(
+                LogEntry(timestamp="10:00:01", level="INFO", message=f"New {i}")
+            )
+        widget.flush_pending_logs()
+
+        assert widget._sized_proxy_rows == {3: 3}
+        assert widget.log_table.rowHeight(3) > default_h
+        assert widget.log_table.rowHeight(5) == default_h

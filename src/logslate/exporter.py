@@ -54,14 +54,28 @@ class LogExporter:
 
     @staticmethod
     def format_text_line(entry: LogEntry) -> str:
-        """Format a single LogEntry as a standard plain-text log line."""
-        if entry.origin:
+        """
+        Format a single ``LogEntry`` as a standard plain-text log line.
+
+        Parameters
+        ----------
+        entry : LogEntry
+            Log entry to serialize.
+
+        Returns
+        -------
+        str
+            Formatted plain-text line ending with a newline character.
+        """
+        if entry.timestamp and entry.origin:
             return (
                 f"{entry.timestamp} - {entry.origin} - "
                 f"{entry.level} - {entry.message}\n"
             )
         if entry.timestamp:
             return f"{entry.timestamp} - {entry.level} - {entry.message}\n"
+        if entry.origin:
+            return f"{entry.origin} - {entry.level} - {entry.message}\n"
         return f"[{entry.level}] {entry.message}\n"
 
     @classmethod

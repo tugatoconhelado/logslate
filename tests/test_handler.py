@@ -168,3 +168,19 @@ class TestQtLoguruSink:
         with pytest.raises(ValueError, match="record"):
             sink("not a loguru message object")  # ty: ignore[invalid-argument-type]
         assert received == []
+
+    def test_sink_writes_emission_failure_to_stderr(self, capsys):
+        """Test that emission errors write to stderr rather than stdout."""
+
+        def broken_target(_message):
+            raise ValueError("broken sink")
+
+        sink = QtLoguruSink(target=broken_target)
+
+        class _FakeMsg:
+            record = {}
+
+        sink(_FakeMsg())
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Failed to emit loguru message" in captured.err
