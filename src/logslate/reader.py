@@ -1,12 +1,13 @@
 """
-reader.py - Asynchronous chunked log file reader and parser.
+Asynchronous chunked log file reader and multi-format log line parser.
 
-This module implements:
-    1. LogParser: A robust regex and fallback parser that converts raw text lines
-       from historical log files into structured LogEntry objects, with support
-       for multi-line stack traces.
-    2. LogFileReaderThread: A QThread subclass that reads and parses .log files
-       in background chunks without blocking the main Qt event loop.
+This module implements two core components:
+
+- ``LogParser``: A multi-format regex, JSON/NDJSON, and fallback parser that
+  converts raw text lines from log files into structured ``LogEntry`` objects.
+- ``LogFileReaderThread``: A ``QThread`` worker that reads and parses log files
+  in background chunks without blocking the Qt event loop, while stitching
+  multi-line continuations (such as Python tracebacks) onto their parent entry.
 """
 
 from __future__ import annotations
@@ -23,104 +24,233 @@ from .model import LogEntry, LogSeverity
 
 class LogParser:
     """
-    Robust log line parser supporting multiple common log formats.
+    Multi-format parser converting raw log lines into ``LogEntry`` objects.
 
-    Recognized Formats:
-        1. 'YYYY-MM-DD HH:MM:SS,mmm - LEVEL - Message' (Standard Python logging)
-        2. 'YYYY-MM-DD HH:MM:SS [LEVEL] Message'
-        3. 'YYYY-MM-DDTHH:MM:SS.mmmZ LEVEL Message' (ISO-8601)
-        4. Fallback: extracts leading timestamp if present, otherwise defaults to
-           INFO level and treats the line as a message.
+    Lines are evaluated in priority order:
+
+    1. **JSON / NDJSON:** Standard flat JSON objects and Loguru serialized JSON
+       lines (``logger.add(..., serialize=True)``).
+    2. **User-registered patterns:** Custom regular expressions registered via
+       ``register_pattern()`` (most recently registered first).
+    3. **Built-in structured patterns:**
+       - Loguru pipe format:
+         ``YYYY-MM-DD HH:MM:SS.mmm | LEVEL | module:func:line - Message``
+       - Level-first timestamped format (including ISO-8601 and bracketed levels):
+         ``YYYY-MM-DD HH:MM:SS - LEVEL - Message``,
+         ``YYYY-MM-DD HH:MM:SS [LEVEL] Message``,
+         ``YYYY-MM-DDTHH:MM:SS.mmmZ LEVEL Message``
+       - Origin-first timestamped format (standard Python logging / ``LogExporter``):
+         ``YYYY-MM-DD HH:MM:SS,mmm - origin - LEVEL - Message``
+       - Bracketed level without timestamp:
+         ``[LEVEL] Message``
+    4. **Unstructured fallback:** Any other non-blank line becomes an ``INFO``
+       entry with an empty timestamp, flagged as a continuation candidate when
+       streaming files.
+
+    Notes
+    -----
+    Custom severity levels registered via ``LogSeverity.register_level()`` are
+    automatically recognized by the built-in level-first and origin-first
+    patterns on the next parse call, with compiled regexes cached in memory.
     """
 
-    # Primary regex: matches standard date/time, optional
-    # separator, level, origin, and message
-    _PATTERN_STANDARD = re.compile(
-        r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
-        r"\s*(?:[-:|]\s*|\s+)"
-        r"(?:(?P<origin>[\w.-]+)\s+[-:|]\s+)?"
-        r"\[?(?P<level>[A-Z_]{3,15})\]?"
-        r"(?:\s*[-:|]\s*|\s+)"
-        r"(?P<message>.*)$",
+    _TIMESTAMP_PATTERN: ClassVar[str] = (
+        r"(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}"
+        r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
+    )
+
+    _LEVEL_ALIASES: ClassVar[frozenset[str]] = frozenset(
+        alias for alias in LogSeverity._ALIASES if isinstance(alias, str)
+    )
+
+    # Loguru / pipe-delimited format: "TS | LEVEL | [origin - ]message"
+    _PATTERN_LOGURU_PIPE: ClassVar[re.Pattern[str]] = re.compile(
+        rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
+        r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
+        r"(?:(?P<origin>\S+)\s+-(?:\s+|$))?(?P<message>.*)$",
         re.IGNORECASE,
     )
 
-    # Secondary regex: bracketed level without leading timestamp
-    _PATTERN_LEVEL_ONLY = re.compile(
-        r"^\[(?P<level>[A-Z_]{3,15})\]\s+(?P<message>.*)$",
+    # Bracketed level without leading timestamp: "[ERROR] message"
+    _PATTERN_LEVEL_ONLY: ClassVar[re.Pattern[str]] = re.compile(
+        r"^\[(?P<level>[A-Z_]{3,15})\](?:\s+|$)(?P<message>.*)$",
         re.IGNORECASE,
     )
 
-    # Custom user-registered regex patterns (evaluated first!)
+    # User-registered regex patterns (evaluated before built-in patterns)
     _CUSTOM_PATTERNS: ClassVar[list[re.Pattern[str]]] = []
 
+    # In-memory cache of compiled built-in patterns keyed by LogSeverity levels
+    _cached_level_key: ClassVar[frozenset[str]] = frozenset()
+    _cached_builtin_patterns: ClassVar[tuple[re.Pattern[str], ...]] = ()
+
     @classmethod
-    def parse_line(cls, line: str) -> LogEntry | None:
+    def _build_level_first_pattern(cls, levels_alt: str) -> re.Pattern[str]:
         """
-        Parse a single log line into a LogEntry.
+        Compile the timestamp + level-first regex pattern.
+
+        Parameters
+        ----------
+        levels_alt : str
+            Pipe-separated regex alternation of recognized severity level names.
+
+        Returns
+        -------
+        re.Pattern[str]
+            Compiled regular expression matching ``TS sep LEVEL sep MSG`` and
+            ``TS sep [CUSTOM_LEVEL] sep MSG``.
+        """
+        return re.compile(
+            rf"^{cls._TIMESTAMP_PATTERN}"
+            r"(?:\s*[-:|]\s*|\s+)"
+            rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
+            r"(?:\s*[-:|]\s*|\s+|$)"
+            r"(?P<message>.*)$",
+            re.IGNORECASE,
+        )
+
+    @classmethod
+    def _build_origin_first_pattern(cls, levels_alt: str) -> re.Pattern[str]:
+        """
+        Compile the timestamp + origin + level regex pattern.
+
+        Parameters
+        ----------
+        levels_alt : str
+            Pipe-separated regex alternation of recognized severity level names.
+
+        Returns
+        -------
+        re.Pattern[str]
+            Compiled regular expression matching
+            ``TS sep ORIGIN (-|:||) LEVEL sep MSG``.
+        """
+        return re.compile(
+            rf"^{cls._TIMESTAMP_PATTERN}"
+            r"(?:\s*[-:|]\s*|\s+)"
+            r"(?P<origin>[\w.-]+)"
+            r"\s*[-:|]\s*"
+            rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
+            r"(?:\s*[-:|]\s*|\s+|$)"
+            r"(?P<message>.*)$",
+            re.IGNORECASE,
+        )
+
+    @classmethod
+    def _get_builtin_patterns(cls) -> tuple[re.Pattern[str], ...]:
+        """
+        Return the ordered tuple of compiled built-in patterns.
+
+        Recompiles and caches the level-aware patterns in memory whenever new
+        custom levels have been registered on ``LogSeverity``.
+
+        Returns
+        -------
+        tuple[re.Pattern[str], ...]
+            Built-in regex patterns in evaluation priority order.
+        """
+        if LogSeverity._COLORS.keys() != cls._cached_level_key:
+            all_names = set(LogSeverity._COLORS) | cls._LEVEL_ALIASES
+            levels_alt = "|".join(
+                re.escape(name) for name in sorted(all_names, key=len, reverse=True)
+            )
+            cls._cached_builtin_patterns = (
+                cls._PATTERN_LOGURU_PIPE,
+                cls._build_level_first_pattern(levels_alt),
+                cls._build_origin_first_pattern(levels_alt),
+                cls._PATTERN_LEVEL_ONLY,
+            )
+            cls._cached_level_key = frozenset(LogSeverity._COLORS)
+        return cls._cached_builtin_patterns
+
+    @classmethod
+    def _parse_line_with_kind(cls, line: str) -> tuple[LogEntry | None, bool]:
+        """
+        Parse a single log line and indicate whether it is a continuation line.
 
         Parameters
         ----------
         line : str
-            A string line read from a log file.
+            Raw line read from a log file (may include trailing line endings).
 
         Returns
         -------
-        LogEntry | None
-            LogEntry instance, or None if line is empty/whitespace.
+        entry : LogEntry | None
+            Parsed ``LogEntry``, or ``None`` if the line is empty or whitespace.
+        is_continuation : bool
+            ``True`` only when the line did not match JSON, any custom pattern,
+            or any built-in structured pattern and fell back to unstructured text.
         """
         stripped = line.rstrip("\r\n")
-        if not stripped:
-            return None
+        if not stripped.strip():
+            return None, False
 
-        # Attempt JSON / NDJSON line first (if line starts with '{')
         json_entry = cls._parse_json_line(stripped)
         if json_entry is not None:
-            return json_entry
+            return json_entry, False
 
-        # Attempt user-registered custom patterns, then standard pattern
-        for pattern in [*cls._CUSTOM_PATTERNS, cls._PATTERN_STANDARD]:
+        for pattern in (*cls._CUSTOM_PATTERNS, *cls._get_builtin_patterns()):
             match = pattern.match(stripped)
             if match:
                 groups = match.groupdict()
                 ts = (groups.get("timestamp") or "").strip()
                 origin = (groups.get("origin") or "").strip()
-                level = LogSeverity.normalize(groups.get("level"))
+                raw_level = (groups.get("level") or "").strip().strip("[]")
+                level = LogSeverity.normalize(raw_level)
                 msg = groups.get("message") or ""
-                return LogEntry(
-                    timestamp=ts,
-                    level=level,
-                    message=msg,
-                    raw=stripped,
-                    origin=origin,
+                return (
+                    LogEntry(
+                        timestamp=ts,
+                        level=level,
+                        message=msg,
+                        raw=stripped,
+                        origin=origin,
+                    ),
+                    False,
                 )
 
-        # Attempt level-only bracket pattern (e.g. "[ERROR] message")
-        match_lvl = cls._PATTERN_LEVEL_ONLY.match(stripped)
-        if match_lvl:
-            level = LogSeverity.normalize(match_lvl.group("level"))
-            msg = match_lvl.group("message")
-            return LogEntry(timestamp="", level=level, message=msg, raw=stripped)
-
-        # Fallback: Treat as unstructured line (e.g. traceback continuation)
-        return LogEntry(
-            timestamp="",
-            level=LogSeverity.INFO,
-            message=stripped,
-            raw=stripped,
+        # Fallback: unstructured line (e.g., traceback or multi-line continuation)
+        return (
+            LogEntry(
+                timestamp="",
+                level=LogSeverity.INFO,
+                message=stripped,
+                raw=stripped,
+            ),
+            True,
         )
+
+    @classmethod
+    def parse_line(cls, line: str) -> LogEntry | None:
+        """
+        Parse a single log line into a ``LogEntry``.
+
+        Parameters
+        ----------
+        line : str
+            Raw string line read from a log file.
+
+        Returns
+        -------
+        LogEntry | None
+            Parsed ``LogEntry`` instance, or ``None`` if the line is empty or
+            contains only whitespace.
+        """
+        entry, _ = cls._parse_line_with_kind(line)
+        return entry
 
     @classmethod
     def register_pattern(cls, pattern: str | re.Pattern[str]) -> None:
         """
-        Register a custom regex pattern evaluated before default patterns.
+        Register a custom regex pattern evaluated before built-in patterns.
 
         Parameters
         ----------
         pattern : str | re.Pattern[str]
-            Regex pattern containing named groups:
-            `(?P<timestamp>...)`, `(?P<level>...)`, `(?P<origin>...)`,
-            `(?P<message>...)`.
+            Regular expression containing any subset of the named groups
+            ``(?P<timestamp>...)``, ``(?P<level>...)``, ``(?P<origin>...)``,
+            and ``(?P<message>...)``. String patterns are compiled with
+            ``re.IGNORECASE``.
         """
         compiled = (
             re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else pattern
@@ -128,30 +258,48 @@ class LogParser:
         cls._CUSTOM_PATTERNS.insert(0, compiled)
 
     @classmethod
+    def clear_patterns(cls) -> None:
+        """Remove all user-registered custom regex patterns."""
+        cls._CUSTOM_PATTERNS.clear()
+
+    @classmethod
     def _parse_json_line(cls, stripped: str) -> LogEntry | None:
-        """Attempt to parse a JSON / NDJSON log line (standard or Loguru serialized)."""
+        """
+        Attempt to parse a JSON / NDJSON log line.
+
+        Supports both flat JSON log objects and Loguru's serialized format
+        (``logger.add("file.jsonl", serialize=True)``).
+
+        Parameters
+        ----------
+        stripped : str
+            Single log line with trailing newline characters removed.
+
+        Returns
+        -------
+        LogEntry | None
+            Parsed ``LogEntry`` if ``stripped`` is a valid JSON object, or
+            ``None`` otherwise.
+        """
         if not (stripped.startswith("{") and stripped.endswith("}")):
             return None
         try:
             data = json.loads(stripped)
         except json.JSONDecodeError:
             return None
-        if not isinstance(data, dict):
-            return None
+
         # Support Loguru's `logger.add("file.jsonl", serialize=True)` structure
         if "record" in data and isinstance(data["record"], dict):
             rec = data["record"]
             time_val = rec.get("time", {})
             lvl_val = rec.get("level", {})
             msg = str(rec.get("message") or "")
-            # If an exception was logged, attach the traceback (or exception type/value)
+
             exc = rec.get("exception")
             if isinstance(exc, dict) and exc.get("type"):
                 raw_text = str(data.get("text") or "")
                 msg = f"{msg} | {exc.get('type')}: {exc.get('value')}"
                 if "\n" in raw_text:
-                    # Everything after the first newline in `data["text"]`
-                    # is the traceback
                     traceback_str = raw_text.split("\n", 1)[1].rstrip()
                     msg = f"{msg}\n{traceback_str}"
 
@@ -168,7 +316,8 @@ class LogParser:
                 message=msg,
                 raw=data,
             )
-        # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)!
+
+        # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)
         entry = LogEntry.from_object(data)
         entry.level = LogSeverity.normalize(entry.level)
         return entry
@@ -178,19 +327,19 @@ class LogFileReaderThread(QThread):
     """
     Background worker thread for reading and parsing historical log files.
 
-    Reads files asynchronously in chunks and emits signals to the UI thread,
-    ensuring zero UI freezing even for multi-megabyte log files.
+    Reads files asynchronously in fixed-size entry chunks and emits signals
+    back to the UI thread, keeping the Qt event loop responsive on large files.
 
-    Signals
-    -------
-    chunk_ready(list)
-        Emitted periodically with a list of parsed LogEntry items.
-    progress_updated(int, int)
-        Emitted as (lines_read, total_bytes_read).
-    finished_reading(int)
-        Emitted when file reading finishes with total count.
-    error_occurred(str)
-        Emitted with a descriptive error if an I/O exception occurs.
+    Attributes
+    ----------
+    chunk_ready : Signal(list)
+        Emitted periodically with a ``list[LogEntry]`` batch.
+    progress_updated : Signal(int, int)
+        Emitted with ``(lines_read, total_bytes_read)`` after each chunk.
+    finished_reading : Signal(int)
+        Emitted when reading completes with the total number of entries parsed.
+    error_occurred : Signal(str)
+        Emitted with a descriptive error message when file I/O or parsing fails.
     """
 
     chunk_ready = Signal(list)
@@ -210,11 +359,12 @@ class LogFileReaderThread(QThread):
         Parameters
         ----------
         file_path : str | Path
-            Absolute or relative path to the file to read.
+            Absolute or relative path to the log file to read.
         chunk_size : int, default=500
-            Maximum number of entries to emit per chunk_ready signal.
-        parent : QThread | None, optional
-            Optional QObject parent.
+            Maximum number of entries emitted per ``chunk_ready`` signal
+            (clamped to a minimum of ``10``).
+        parent : QObject | None, optional
+            Optional Qt parent object.
         """
         super().__init__(parent)
         self._file_path = Path(file_path)
@@ -222,14 +372,17 @@ class LogFileReaderThread(QThread):
         self._is_cancelled = False
 
     def cancel(self) -> None:
-        """Request early cancellation of the file reader thread."""
+        """Request early cancellation of the background file read."""
         self._is_cancelled = True
 
     def run(self) -> None:
         """
-        Execute file reading and parsing in the background thread.
+        Read, parse, and emit log entries from disk on the worker thread.
 
-        Includes comprehensive exception handling for I/O and decoding errors.
+        Multi-line unstructured continuations (such as Python tracebacks) are
+        stitched onto the preceding structured entry, while consecutive
+        structured entries without timestamps and plain unstructured files
+        remain distinct entries.
         """
         if not self._file_path.exists():
             self.error_occurred.emit(
@@ -248,6 +401,7 @@ class LogFileReaderThread(QThread):
         total_entries = 0
         chunk: list[LogEntry] = []
         current_entry: LogEntry | None = None
+        current_is_structured = False
 
         try:
             with self._file_path.open(
@@ -260,12 +414,16 @@ class LogFileReaderThread(QThread):
                     lines_read += 1
                     total_bytes_read += len(line.encode("utf-8", errors="replace"))
 
-                    entry = LogParser.parse_line(line)
+                    entry, is_continuation = LogParser._parse_line_with_kind(line)
                     if entry is None:
                         continue
 
-                    # Handle multi-line continuation (e.g. Python tracebacks)
-                    if not entry.timestamp and current_entry is not None:
+                    # Stitch unstructured continuations onto a structured parent entry
+                    if (
+                        is_continuation
+                        and current_entry is not None
+                        and current_is_structured
+                    ):
                         current_entry.message += "\n" + entry.message
                     else:
                         if current_entry is not None:
@@ -277,6 +435,7 @@ class LogFileReaderThread(QThread):
                                 chunk.clear()
 
                         current_entry = entry
+                        current_is_structured = not is_continuation
 
                 # Append any remaining final entry
                 if current_entry is not None and not self._is_cancelled:
@@ -289,19 +448,9 @@ class LogFileReaderThread(QThread):
                     self.progress_updated.emit(lines_read, total_bytes_read)
                     chunk.clear()
 
-        except FileNotFoundError:
-            self.error_occurred.emit(
-                f"File not found error while opening: '{self._file_path}'"
-            )
-            return
         except PermissionError:
             self.error_occurred.emit(
                 f"Permission denied while reading: '{self._file_path}'"
-            )
-            return
-        except UnicodeError as exc:
-            self.error_occurred.emit(
-                f"Encoding error while reading '{self._file_path}': {exc}"
             )
             return
         except OSError as exc:
