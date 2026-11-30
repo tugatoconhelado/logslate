@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from logslate.model import LogEntry, LogSeverity
+from logslate.model import LogEntry
 from logslate.reader import LogFileReaderThread, LogParser
 
 
@@ -146,12 +146,10 @@ class TestLogParser:
         assert entry.level == "ERROR"
         assert entry.message == "Connection failed"
 
-    def test_registered_custom_level_recognized_without_delimiters(self, monkeypatch):
-        monkeypatch.setattr(LogSeverity, "_COLORS", dict(LogSeverity._COLORS))
-        LogSeverity.register_level("AUDIT", "#cba6f7")
-
+    def test_extra_levels_recognized_without_delimiters(self):
         level_first = LogParser.parse_line(
-            "2024-06-01 10:00:00 - AUDIT - User exported report"
+            "2024-06-01 10:00:00 - AUDIT - User exported report",
+            extra_levels={"audit"},
         )
         assert level_first is not None
         assert level_first.level == "AUDIT"
@@ -159,7 +157,8 @@ class TestLogParser:
         assert level_first.message == "User exported report"
 
         origin_first = LogParser.parse_line(
-            "2024-06-01 10:00:00 - sec.service - AUDIT - Key rotated"
+            "2024-06-01 10:00:00 - sec.service - AUDIT - Key rotated",
+            extra_levels={"AUDIT"},
         )
         assert origin_first is not None
         assert origin_first.level == "AUDIT"
@@ -544,7 +543,7 @@ class TestLogFileReaderThread:
         log_file = tmp_path / "boom.log"
         log_file.write_text("2024-06-01 10:00:00 - INFO - Hello\n", encoding="utf-8")
 
-        def _boom(line: str):
+        def _boom(line: str, **_kwargs):
             raise RuntimeError("parser exploded")
 
         monkeypatch.setattr(LogParser, "_parse_line_with_kind", staticmethod(_boom))

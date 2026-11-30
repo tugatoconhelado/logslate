@@ -12,14 +12,95 @@ This module implements two core components:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import ClassVar
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from .model import LogEntry, LogSeverity
+
+_TIMESTAMP_PATTERN = (
+    r"(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
+)
+
+_LEVEL_ALIASES: frozenset[str] = frozenset(
+    alias for alias in LogSeverity._ALIASES if isinstance(alias, str)
+)
+
+# Loguru / pipe-delimited format: "TS | LEVEL | [origin - ]message"
+_PATTERN_LOGURU_PIPE: re.Pattern[str] = re.compile(
+    rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
+    r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
+    r"(?:(?P<origin>\S+)\s+-(?:\s+|$))?(?P<message>.*)$",
+    re.IGNORECASE,
+)
+
+# Bracketed level without leading timestamp: "[ERROR] message"
+_PATTERN_LEVEL_ONLY: re.Pattern[str] = re.compile(
+    r"^\[(?P<level>[A-Z_]{3,15})\](?:\s+|$)(?P<message>.*)$",
+    re.IGNORECASE,
+)
+
+
+def _build_level_first_pattern(levels_alt: str) -> re.Pattern[str]:
+    """Compile the ``TS sep LEVEL sep MSG`` and ``TS sep [LEVEL] sep MSG`` regex."""
+    return re.compile(
+        rf"^{_TIMESTAMP_PATTERN}"
+        r"(?:\s*[-:|]\s*|\s+)"
+        rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
+        r"(?:\s*[-:|]\s*|\s+|$)"
+        r"(?P<message>.*)$",
+        re.IGNORECASE,
+    )
+
+
+def _build_origin_first_pattern(levels_alt: str) -> re.Pattern[str]:
+    """Compile the ``TS sep ORIGIN (-|:||) LEVEL sep MSG`` regex."""
+    return re.compile(
+        rf"^{_TIMESTAMP_PATTERN}"
+        r"(?:\s*[-:|]\s*|\s+)"
+        r"(?P<origin>[\w.-]+)"
+        r"\s*[-:|]\s*"
+        rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
+        r"(?:\s*[-:|]\s*|\s+|$)"
+        r"(?P<message>.*)$",
+        re.IGNORECASE,
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def _compile_builtin_patterns(
+    extra_levels: frozenset[str],
+) -> tuple[re.Pattern[str], ...]:
+    """
+    Compile and cache the ordered built-in regex tuple for ``extra_levels``.
+
+    Parameters
+    ----------
+    extra_levels : frozenset[str]
+        Normalized custom severity level names to recognize alongside the
+        built-in standard levels and aliases.
+
+    Returns
+    -------
+    tuple[re.Pattern[str], ...]
+        Compiled built-in regex patterns in evaluation priority order.
+    """
+    all_names = LogSeverity.STANDARD_LEVELS | _LEVEL_ALIASES | extra_levels
+    levels_alt = "|".join(
+        re.escape(name) for name in sorted(all_names, key=len, reverse=True)
+    )
+    return (
+        _PATTERN_LOGURU_PIPE,
+        _build_level_first_pattern(levels_alt),
+        _build_origin_first_pattern(levels_alt),
+        _PATTERN_LEVEL_ONLY,
+    )
 
 
 class LogParser:
@@ -49,122 +130,21 @@ class LogParser:
 
     Notes
     -----
-    Custom severity levels registered via ``LogSeverity.register_level()`` are
-    automatically recognized by the built-in level-first and origin-first
-    patterns on the next parse call, with compiled regexes cached in memory.
+    Custom severity level names (such as those configured via
+    ``LogColors(extra={...})``) can be supplied via ``extra_levels`` and are
+    cached in memory via ``functools.lru_cache``.
     """
-
-    _TIMESTAMP_PATTERN: ClassVar[str] = (
-        r"(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}"
-        r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
-    )
-
-    _LEVEL_ALIASES: ClassVar[frozenset[str]] = frozenset(
-        alias for alias in LogSeverity._ALIASES if isinstance(alias, str)
-    )
-
-    # Loguru / pipe-delimited format: "TS | LEVEL | [origin - ]message"
-    _PATTERN_LOGURU_PIPE: ClassVar[re.Pattern[str]] = re.compile(
-        rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
-        r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
-        r"(?:(?P<origin>\S+)\s+-(?:\s+|$))?(?P<message>.*)$",
-        re.IGNORECASE,
-    )
-
-    # Bracketed level without leading timestamp: "[ERROR] message"
-    _PATTERN_LEVEL_ONLY: ClassVar[re.Pattern[str]] = re.compile(
-        r"^\[(?P<level>[A-Z_]{3,15})\](?:\s+|$)(?P<message>.*)$",
-        re.IGNORECASE,
-    )
 
     # User-registered regex patterns (evaluated before built-in patterns)
     _CUSTOM_PATTERNS: ClassVar[list[re.Pattern[str]]] = []
 
-    # In-memory cache of compiled built-in patterns keyed by LogSeverity levels
-    _cached_level_key: ClassVar[frozenset[str]] = frozenset()
-    _cached_builtin_patterns: ClassVar[tuple[re.Pattern[str], ...]] = ()
-
     @classmethod
-    def _build_level_first_pattern(cls, levels_alt: str) -> re.Pattern[str]:
-        """
-        Compile the timestamp + level-first regex pattern.
-
-        Parameters
-        ----------
-        levels_alt : str
-            Pipe-separated regex alternation of recognized severity level names.
-
-        Returns
-        -------
-        re.Pattern[str]
-            Compiled regular expression matching ``TS sep LEVEL sep MSG`` and
-            ``TS sep [CUSTOM_LEVEL] sep MSG``.
-        """
-        return re.compile(
-            rf"^{cls._TIMESTAMP_PATTERN}"
-            r"(?:\s*[-:|]\s*|\s+)"
-            rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
-            r"(?:\s*[-:|]\s*|\s+|$)"
-            r"(?P<message>.*)$",
-            re.IGNORECASE,
-        )
-
-    @classmethod
-    def _build_origin_first_pattern(cls, levels_alt: str) -> re.Pattern[str]:
-        """
-        Compile the timestamp + origin + level regex pattern.
-
-        Parameters
-        ----------
-        levels_alt : str
-            Pipe-separated regex alternation of recognized severity level names.
-
-        Returns
-        -------
-        re.Pattern[str]
-            Compiled regular expression matching
-            ``TS sep ORIGIN (-|:||) LEVEL sep MSG``.
-        """
-        return re.compile(
-            rf"^{cls._TIMESTAMP_PATTERN}"
-            r"(?:\s*[-:|]\s*|\s+)"
-            r"(?P<origin>[\w.-]+)"
-            r"\s*[-:|]\s*"
-            rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
-            r"(?:\s*[-:|]\s*|\s+|$)"
-            r"(?P<message>.*)$",
-            re.IGNORECASE,
-        )
-
-    @classmethod
-    def _get_builtin_patterns(cls) -> tuple[re.Pattern[str], ...]:
-        """
-        Return the ordered tuple of compiled built-in patterns.
-
-        Recompiles and caches the level-aware patterns in memory whenever new
-        custom levels have been registered on ``LogSeverity``.
-
-        Returns
-        -------
-        tuple[re.Pattern[str], ...]
-            Built-in regex patterns in evaluation priority order.
-        """
-        if LogSeverity._COLORS.keys() != cls._cached_level_key:
-            all_names = set(LogSeverity._COLORS) | cls._LEVEL_ALIASES
-            levels_alt = "|".join(
-                re.escape(name) for name in sorted(all_names, key=len, reverse=True)
-            )
-            cls._cached_builtin_patterns = (
-                cls._PATTERN_LOGURU_PIPE,
-                cls._build_level_first_pattern(levels_alt),
-                cls._build_origin_first_pattern(levels_alt),
-                cls._PATTERN_LEVEL_ONLY,
-            )
-            cls._cached_level_key = frozenset(LogSeverity._COLORS)
-        return cls._cached_builtin_patterns
-
-    @classmethod
-    def _parse_line_with_kind(cls, line: str) -> tuple[LogEntry | None, bool]:
+    def _parse_line_with_kind(
+        cls,
+        line: str,
+        *,
+        extra_levels: frozenset[str] = frozenset(),
+    ) -> tuple[LogEntry | None, bool]:
         """
         Parse a single log line and indicate whether it is a continuation line.
 
@@ -172,6 +152,8 @@ class LogParser:
         ----------
         line : str
             Raw line read from a log file (may include trailing line endings).
+        extra_levels : frozenset[str], optional
+            Normalized custom severity names recognized in built-in patterns.
 
         Returns
         -------
@@ -189,7 +171,8 @@ class LogParser:
         if json_entry is not None:
             return json_entry, False
 
-        for pattern in (*cls._CUSTOM_PATTERNS, *cls._get_builtin_patterns()):
+        builtin_patterns = _compile_builtin_patterns(extra_levels)
+        for pattern in (*cls._CUSTOM_PATTERNS, *builtin_patterns):
             match = pattern.match(stripped)
             if match:
                 groups = match.groupdict()
@@ -221,7 +204,12 @@ class LogParser:
         )
 
     @classmethod
-    def parse_line(cls, line: str) -> LogEntry | None:
+    def parse_line(
+        cls,
+        line: str,
+        *,
+        extra_levels: Collection[str] | None = None,
+    ) -> LogEntry | None:
         """
         Parse a single log line into a ``LogEntry``.
 
@@ -229,6 +217,9 @@ class LogParser:
         ----------
         line : str
             Raw string line read from a log file.
+        extra_levels : Collection[str] | None, optional
+            Optional custom severity level names (e.g., ``{"AUDIT"}``) to
+            recognize without brackets or pipe delimiters.
 
         Returns
         -------
@@ -236,7 +227,12 @@ class LogParser:
             Parsed ``LogEntry`` instance, or ``None`` if the line is empty or
             contains only whitespace.
         """
-        entry, _ = cls._parse_line_with_kind(line)
+        normalized_extra = (
+            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
+            if extra_levels
+            else frozenset()
+        )
+        entry, _ = cls._parse_line_with_kind(line, extra_levels=normalized_extra)
         return entry
 
     @classmethod
@@ -352,6 +348,8 @@ class LogFileReaderThread(QThread):
         file_path: str | Path,
         chunk_size: int = 500,
         parent: QObject | None = None,
+        *,
+        extra_levels: Collection[str] | None = None,
     ) -> None:
         """
         Initialize the log file reader thread.
@@ -365,11 +363,19 @@ class LogFileReaderThread(QThread):
             (clamped to a minimum of ``10``).
         parent : QObject | None, optional
             Optional Qt parent object.
+        extra_levels : Collection[str] | None, optional
+            Optional custom severity level names recognized by ``LogParser``
+            for this file read.
         """
         super().__init__(parent)
         self._file_path = Path(file_path)
         self._chunk_size = max(10, chunk_size)
         self._is_cancelled = False
+        self._extra_levels: frozenset[str] = (
+            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
+            if extra_levels
+            else frozenset()
+        )
 
     def cancel(self) -> None:
         """
@@ -424,7 +430,9 @@ class LogFileReaderThread(QThread):
                     lines_read += 1
                     total_bytes_read += len(line.encode("utf-8", errors="replace"))
 
-                    entry, is_continuation = LogParser._parse_line_with_kind(line)
+                    entry, is_continuation = LogParser._parse_line_with_kind(
+                        line, extra_levels=self._extra_levels
+                    )
                     if entry is None:
                         continue
 

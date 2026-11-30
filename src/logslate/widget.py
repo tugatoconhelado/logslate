@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QCoreApplication,
+    QEvent,
     QModelIndex,
     QPoint,
     Qt,
@@ -23,6 +24,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QKeySequence,
+    QPalette,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -44,7 +46,14 @@ from PySide6.QtWidgets import (
 )
 
 from .exporter import LogExporter
-from .model import LogEntry, LogFilterModel, LogInput, LogMetricsModel, LogTableModel
+from .model import (
+    ColorInput,
+    LogEntry,
+    LogFilterModel,
+    LogInput,
+    LogMetricsModel,
+    LogTableModel,
+)
 from .reader import LogFileReaderThread
 
 __all__ = ["LogViewerWidget"]
@@ -84,6 +93,7 @@ class LogViewerWidget(QWidget):
         show_sidebar: bool = True,
         show_toolbar: bool = True,
         show_statusbar: bool = True,
+        colors: ColorInput | None = None,
     ) -> None:
         """
         Initialize the Log Viewer widget.
@@ -105,6 +115,11 @@ class LogViewerWidget(QWidget):
             Whether to display the entire top filter/action toolbar.
         show_statusbar : bool, default=True
             Whether to display the bottom status bar.
+        colors : LogColors | Mapping[str, str | QColor] | None, optional
+            Optional initial severity color overrides (standard levels, custom
+            levels via ``LogColors(extra={...})``, or a plain level-to-color
+            mapping). When ``None``, built-in light or dark colors are selected
+            automatically from the widget palette.
         """
         super().__init__(parent)
 
@@ -144,6 +159,11 @@ class LogViewerWidget(QWidget):
         self.set_sidebar_visible(show_sidebar)
         self.set_toolbar_visible(show_toolbar)
         self.set_statusbar_visible(show_statusbar)
+
+        # Apply automatic light/dark default palette and any explicit overrides
+        self._sync_theme_palette()
+        if colors is not None:
+            self.set_colors(colors)
 
         app = QCoreApplication.instance()
         if app is not None:
@@ -355,6 +375,54 @@ class LogViewerWidget(QWidget):
     def set_statusbar_visible(self, visible: bool) -> None:
         """Show or hide the bottom status bar."""
         self.status_widget.setVisible(visible)
+
+    # =========================================================================
+    # Severity colors & adaptive light/dark theme
+    # =========================================================================
+
+    def _is_dark_palette(self) -> bool:
+        """Return ``True`` when the widget base background is dark."""
+        return self.palette().color(QPalette.ColorRole.Base).lightness() < 128
+
+    def _sync_theme_palette(self) -> None:
+        """Synchronize fallback built-in severity colors with light/dark mode."""
+        is_dark = self._is_dark_palette()
+        self.table_model.set_dark_mode(is_dark)
+        self.metrics_model.set_dark_mode(is_dark)
+
+    @Slot(object)
+    def set_colors(self, colors: ColorInput) -> None:
+        """
+        Apply custom severity colors and repaint the log table and sidebar.
+
+        Accepts either a ``LogColors`` instance (including ``LogColors.dark()``,
+        ``LogColors.light()``, or partial overrides with ``extra`` custom
+        levels) or a plain ``Mapping[str, str | QColor]`` so host theme-manager
+        signals can be connected directly to this slot.
+
+        Parameters
+        ----------
+        colors : LogColors | Mapping[str, str | QColor]
+            Severity color overrides to apply to this viewer.
+        """
+        self.table_model.set_colors(colors)
+        self.metrics_model.set_colors(colors)
+
+    @Slot()
+    def reset_colors(self) -> None:
+        """Clear custom color overrides and restore automatic light/dark colors."""
+        self.table_model.reset_colors()
+        self.metrics_model.reset_colors()
+        self._sync_theme_palette()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """Update built-in light/dark severity colors on palette changes."""
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        ):
+            self._sync_theme_palette()
 
     # =========================================================================
     # Incoming Logs
@@ -769,7 +837,12 @@ class LogViewerWidget(QWidget):
         self.status_lbl.setText(f"Loading {path_obj.name}...")
         self.open_btn.setEnabled(False)
 
-        self._reader_thread = LogFileReaderThread(path_obj, chunk_size=500, parent=self)
+        self._reader_thread = LogFileReaderThread(
+            path_obj,
+            chunk_size=500,
+            parent=self,
+            extra_levels=self.table_model.custom_level_names,
+        )
 
         self._reader_thread.chunk_ready.connect(self._on_file_chunk_ready)
         self._reader_thread.progress_updated.connect(self._on_file_progress_updated)

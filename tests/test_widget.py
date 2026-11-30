@@ -1,7 +1,7 @@
-from PySide6.QtCore import QItemSelectionModel, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
-from logslate import LogEntry, LogViewerWidget
+from logslate import LogColors, LogEntry, LogViewerWidget
 
 
 class TestLogViewerWidget:
@@ -440,3 +440,83 @@ class TestLogViewerWidget:
         assert widget._sized_proxy_rows == {3: 3}
         assert widget.log_table.rowHeight(3) > default_h
         assert widget.log_table.rowHeight(5) == default_h
+
+    def test_init_colors_and_custom_level_file_parsing(self, qtbot, tmp_path):
+        """LogViewerWidget(colors=...) styles custom levels and parses them in files."""
+        widget = LogViewerWidget(
+            colors=LogColors(info="#123456", extra={"AUDIT": "#7c3aed"})
+        )
+        qtbot.addWidget(widget)
+
+        log_file = tmp_path / "audit.log"
+        log_file.write_text(
+            "2024-06-01 10:00:00 - AUDIT - Secret accessed\n"
+            "2024-06-01 10:00:01 - INFO - Done\n",
+            encoding="utf-8",
+        )
+
+        with qtbot.waitSignal(widget.file_load_completed, timeout=3000):
+            widget.load_log_file(log_file)
+
+        assert widget.table_model.rowCount() == 2
+        audit_entry = widget.table_model.get_entry(0)
+        assert audit_entry is not None and audit_entry.level == "AUDIT"
+
+        audit_idx = widget.table_model.index(0, 1)
+        info_idx = widget.table_model.index(1, 1)
+        assert widget.table_model.data(
+            audit_idx, Qt.ItemDataRole.ForegroundRole
+        ) == QColor("#7c3aed")
+        assert widget.table_model.data(
+            info_idx, Qt.ItemDataRole.ForegroundRole
+        ) == QColor("#123456")
+
+        # Sidebar AUDIT item also uses the configured color
+        audit_item, _ = widget.metrics_model._metrics_items["AUDIT"]
+        assert audit_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#7c3aed")
+
+    def test_set_colors_slot_and_palette_change_auto_adaptation(self, viewer):
+        """set_colors works via Qt signal and PaletteChange adapts light/dark."""
+
+        class _ThemeBus(QObject):
+            theme_changed = Signal(object)
+
+        viewer.handle_log(LogEntry(timestamp="10:00:00", level="INFO", message="Hello"))
+        viewer.flush_pending_logs()
+        idx = viewer.table_model.index(0, 1)
+
+        # Simulate switching widget palette to light and dark
+        light_pal = QPalette()
+        light_pal.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+        viewer.setPalette(light_pal)
+        viewer.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        light_map, _ = LogColors.light().to_qcolor_map()
+        assert (
+            viewer.table_model.data(idx, Qt.ItemDataRole.ForegroundRole)
+            == (light_map["INFO"])
+        )
+
+        dark_pal = QPalette()
+        dark_pal.setColor(QPalette.ColorRole.Base, QColor("#1e1e2e"))
+        viewer.setPalette(dark_pal)
+        viewer.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        dark_map, _ = LogColors.dark().to_qcolor_map()
+        assert (
+            viewer.table_model.data(idx, Qt.ItemDataRole.ForegroundRole)
+            == (dark_map["INFO"])
+        )
+
+        # Connect a host signal directly to viewer.set_colors slot
+        bus = _ThemeBus()
+        bus.theme_changed.connect(viewer.set_colors)
+        bus.theme_changed.emit({"INFO": "#00aa88"})
+        assert viewer.table_model.data(idx, Qt.ItemDataRole.ForegroundRole) == QColor(
+            "#00aa88"
+        )
+
+        # Reset returns to the current dark palette
+        viewer.reset_colors()
+        assert (
+            viewer.table_model.data(idx, Qt.ItemDataRole.ForegroundRole)
+            == (dark_map["INFO"])
+        )

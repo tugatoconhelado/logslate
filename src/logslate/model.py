@@ -25,7 +25,7 @@ _INVALID_INDEX = QModelIndex()
 
 
 class LogSeverity:
-    """Severity definitions, alias normalization, and extensible color palette."""
+    """Severity level constants and alias normalization."""
 
     TOTAL = "TOTAL"
     TRACE = "TRACE"
@@ -37,7 +37,11 @@ class LogSeverity:
     CRITICAL = "CRITICAL"
     MARKER = "MARKER"
 
-    # Only map synonyms/aliases and standard Python/Loguru integer level numbers
+    STANDARD_LEVELS: ClassVar[frozenset[str]] = frozenset(
+        {TRACE, DEBUG, INFO, SUCCESS, WARNING, ERROR, CRITICAL, MARKER}
+    )
+
+    # Synonyms/aliases and standard Python/Loguru integer level numbers
     _ALIASES: ClassVar[dict[str | int, str]] = {
         5: TRACE,  # Loguru TRACE
         logging.DEBUG: DEBUG,  # 10
@@ -54,31 +58,22 @@ class LogSeverity:
         "DBG": DEBUG,
     }
 
-    # Catppuccin Mocha palette + fallback color for unregistered custom levels
-    _COLORS: ClassVar[dict[str, QColor]] = {
-        TRACE: QColor("#b4befe"),  # Lavender
-        DEBUG: QColor("#89b4fa"),  # Blue
-        INFO: QColor("#94e2d5"),  # Teal
-        SUCCESS: QColor("#a6e3a1"),  # Green
-        WARNING: QColor("#f9e2af"),  # Yellow
-        ERROR: QColor("#f38ba8"),  # Red
-        CRITICAL: QColor("#ef4444"),  # Ruby Red
-        MARKER: QColor("#fab387"),
-    }
-    DEFAULT_CUSTOM_COLOR: ClassVar[QColor] = QColor(
-        "#cba6f7"
-    )  # Mauve for custom levels
-
-    @classmethod
-    def register_level(cls, name: str, color: str | QColor) -> str:
-        """Register a custom log level and its display color."""
-        clean_name = name.strip().upper()
-        cls._COLORS[clean_name] = QColor(color) if isinstance(color, str) else color
-        return clean_name
-
     @classmethod
     def normalize(cls, level: str | int | None) -> str:
-        """Normalize aliases and numbers while preserving custom level names."""
+        """
+        Normalize aliases and numeric levels while preserving custom level names.
+
+        Parameters
+        ----------
+        level : str | int | None
+            Raw severity level name, synonym, or numeric level value.
+
+        Returns
+        -------
+        str
+            Normalized uppercase severity name (defaults to ``"INFO"`` when
+            ``level`` is ``None`` or blank).
+        """
         if level is None:
             return cls.INFO
         if isinstance(level, int):
@@ -100,11 +95,198 @@ class LogSeverity:
             return cls._ALIASES.get(clean, clean)
         return cls.INFO
 
+
+ColorValue: TypeAlias = str | QColor
+
+
+def _to_qcolor(value: ColorValue) -> QColor:
+    """Convert a hex/CSS string or ``QColor`` into a ``QColor`` instance."""
+    return QColor(value)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class LogColors:
+    """
+    Immutable severity color palette configuration.
+
+    All fields default to ``None``, so unspecified levels fall back to the
+    active built-in dark or light palette. Use ``LogColors.dark()`` or
+    ``LogColors.light()`` for complete built-in presets, or supply only the
+    levels you wish to override (plus ``extra`` for custom level names such as
+    ``"AUDIT"``).
+
+    Attributes
+    ----------
+    trace : str | QColor | None, optional
+        Color for ``TRACE`` entries.
+    debug : str | QColor | None, optional
+        Color for ``DEBUG`` entries.
+    info : str | QColor | None, optional
+        Color for ``INFO`` entries.
+    success : str | QColor | None, optional
+        Color for ``SUCCESS`` entries.
+    warning : str | QColor | None, optional
+        Color for ``WARNING`` entries.
+    error : str | QColor | None, optional
+        Color for ``ERROR`` entries.
+    critical : str | QColor | None, optional
+        Color for ``CRITICAL`` entries.
+    marker : str | QColor | None, optional
+        Color for ``MARKER`` session separator rows.
+    custom : str | QColor | None, optional
+        Fallback color for unregistered custom severity levels.
+    extra : Mapping[str, str | QColor], optional
+        Mapping of custom severity level names (e.g., ``{"AUDIT": "#7c3aed"}``)
+        to their display colors.
+    """
+
+    trace: ColorValue | None = None
+    debug: ColorValue | None = None
+    info: ColorValue | None = None
+    success: ColorValue | None = None
+    warning: ColorValue | None = None
+    error: ColorValue | None = None
+    critical: ColorValue | None = None
+    marker: ColorValue | None = None
+    custom: ColorValue | None = None
+    extra: Mapping[str, ColorValue] = dataclasses.field(default_factory=dict)
+
     @classmethod
-    def get_color(cls, level: str) -> QColor:
-        """Get the QColor for a standard or custom level."""
-        norm = cls.normalize(level)
-        return cls._COLORS.get(norm, cls.DEFAULT_CUSTOM_COLOR)
+    def dark(cls) -> LogColors:
+        """
+        Return the built-in dark-theme severity palette (Catppuccin Mocha).
+
+        Returns
+        -------
+        LogColors
+            Complete dark-mode severity palette.
+        """
+        return cls(
+            trace="#b4befe",  # Lavender
+            debug="#89b4fa",  # Blue
+            info="#94e2d5",  # Teal
+            success="#a6e3a1",  # Green
+            warning="#f9e2af",  # Yellow
+            error="#f38ba8",  # Red
+            critical="#ef4444",  # Ruby Red
+            marker="#fab387",  # Peach
+            custom="#cba6f7",  # Mauve
+        )
+
+    @classmethod
+    def light(cls) -> LogColors:
+        """
+        Return the built-in light-theme severity palette (Catppuccin Latte).
+
+        Returns
+        -------
+        LogColors
+            Complete high-contrast light-mode severity palette.
+        """
+        return cls(
+            trace="#7287fd",  # Lavender
+            debug="#1e66f5",  # Blue
+            info="#179299",  # Teal
+            success="#40a02b",  # Green
+            warning="#df8e1d",  # Yellow
+            error="#d20f39",  # Red
+            critical="#b91c1c",  # Crimson
+            marker="#fe640b",  # Peach
+            custom="#8839ef",  # Mauve
+        )
+
+    def to_qcolor_map(self) -> tuple[dict[str, QColor], QColor | None]:
+        """
+        Convert configured fields and ``extra`` entries into ``QColor`` objects.
+
+        Returns
+        -------
+        level_colors : dict[str, QColor]
+            Mapping of normalized severity level names to ``QColor`` instances.
+        custom_fallback : QColor | None
+            Fallback color for unrecognized custom levels, or ``None`` if unset.
+        """
+        field_pairs: tuple[tuple[str, ColorValue | None], ...] = (
+            (LogSeverity.TRACE, self.trace),
+            (LogSeverity.DEBUG, self.debug),
+            (LogSeverity.INFO, self.info),
+            (LogSeverity.SUCCESS, self.success),
+            (LogSeverity.WARNING, self.warning),
+            (LogSeverity.ERROR, self.error),
+            (LogSeverity.CRITICAL, self.critical),
+            (LogSeverity.MARKER, self.marker),
+        )
+        level_colors: dict[str, QColor] = {
+            name: _to_qcolor(val) for name, val in field_pairs if val is not None
+        }
+        for raw_name, val in self.extra.items():
+            norm = LogSeverity.normalize(raw_name)
+            level_colors[norm] = _to_qcolor(val)
+        custom_fallback = _to_qcolor(self.custom) if self.custom is not None else None
+        return level_colors, custom_fallback
+
+
+ColorInput: TypeAlias = LogColors | Mapping[str, ColorValue]
+
+
+def _coerce_colors(colors: ColorInput) -> tuple[dict[str, QColor], QColor | None]:
+    """
+    Normalize a ``LogColors`` instance or level-name mapping into ``QColor``s.
+
+    Parameters
+    ----------
+    colors : LogColors | Mapping[str, str | QColor]
+        Palette dataclass or raw mapping from severity level names (or
+        ``"CUSTOM"``) to hex/CSS color strings or ``QColor`` instances.
+
+    Returns
+    -------
+    level_colors : dict[str, QColor]
+        Normalized level-name to ``QColor`` mapping.
+    custom_fallback : QColor | None
+        Optional fallback color for unknown custom levels.
+    """
+    if isinstance(colors, LogColors):
+        return colors.to_qcolor_map()
+
+    level_colors: dict[str, QColor] = {}
+    custom_fallback: QColor | None = None
+    for raw_name, val in colors.items():
+        clean = raw_name.strip().upper()
+        if clean == "CUSTOM":
+            custom_fallback = _to_qcolor(val)
+        else:
+            level_colors[LogSeverity.normalize(raw_name)] = _to_qcolor(val)
+    return level_colors, custom_fallback
+
+
+_DARK_QCOLORS, _DARK_CUSTOM_OPT = LogColors.dark().to_qcolor_map()
+_LIGHT_QCOLORS, _LIGHT_CUSTOM_OPT = LogColors.light().to_qcolor_map()
+_DARK_CUSTOM_QCOLOR: QColor = _DARK_CUSTOM_OPT or QColor("#cba6f7")
+_LIGHT_CUSTOM_QCOLOR: QColor = _LIGHT_CUSTOM_OPT or QColor("#8839ef")
+
+
+def _resolve_level_color(
+    level: str,
+    *,
+    dark: bool,
+    overrides: Mapping[str, QColor],
+    custom_override: QColor | None,
+) -> QColor:
+    """Resolve the display ``QColor`` for ``level`` using overrides then defaults."""
+    if level in overrides:
+        return overrides[level]
+    base = _DARK_QCOLORS if dark else _LIGHT_QCOLORS
+    if level in base:
+        return base[level]
+    norm = LogSeverity.normalize(level)
+    if norm in overrides:
+        return overrides[norm]
+    if norm in base:
+        return base[norm]
+    if custom_override is not None:
+        return custom_override
+    return _DARK_CUSTOM_QCOLOR if dark else _LIGHT_CUSTOM_QCOLOR
 
 
 class LoguruMessage(Protocol):
@@ -285,9 +467,63 @@ class LogTableModel(QAbstractTableModel):
         self._max_entries: int = max(10, max_entries)
         self._entries: list[LogEntry] = []
         self._expanded_rows: set[int] = set()
+        self._dark_mode: bool = True
+        self._color_overrides: dict[str, QColor] = {}
+        self._custom_color_override: QColor | None = None
 
         self._bold_font = QFont()
         self._bold_font.setBold(True)
+
+    @property
+    def custom_level_names(self) -> frozenset[str]:
+        """Return custom (non-standard) level names defined in color overrides."""
+        if not self._color_overrides:
+            return frozenset()
+        return frozenset(self._color_overrides.keys() - LogSeverity.STANDARD_LEVELS)
+
+    def _emit_foreground_changed(self) -> None:
+        """Emit ``dataChanged`` for ``ForegroundRole`` across all rows."""
+        if self._entries:
+            top_left = self.index(0, 0)
+            bottom_right = self.index(len(self._entries) - 1, len(self.HEADERS) - 1)
+            self.dataChanged.emit(
+                top_left, bottom_right, [Qt.ItemDataRole.ForegroundRole]
+            )
+
+    def set_dark_mode(self, dark: bool) -> None:
+        """
+        Switch the fallback built-in severity palette between dark and light.
+
+        Parameters
+        ----------
+        dark : bool
+            ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
+        """
+        if self._dark_mode == dark:
+            return
+        self._dark_mode = dark
+        self._emit_foreground_changed()
+
+    def set_colors(self, colors: ColorInput) -> None:
+        """
+        Apply per-model severity color overrides and repaint existing rows.
+
+        Parameters
+        ----------
+        colors : LogColors | Mapping[str, str | QColor]
+            Palette dataclass or mapping of severity names to colors. Levels
+            omitted from ``colors`` continue using the active built-in palette.
+        """
+        self._color_overrides, self._custom_color_override = _coerce_colors(colors)
+        self._emit_foreground_changed()
+
+    def reset_colors(self) -> None:
+        """Clear all color overrides and revert to the active built-in palette."""
+        if not self._color_overrides and self._custom_color_override is None:
+            return
+        self._color_overrides.clear()
+        self._custom_color_override = None
+        self._emit_foreground_changed()
 
     # =========================================================================
     # QAbstractTableModel overrides
@@ -364,7 +600,12 @@ class LogTableModel(QAbstractTableModel):
                 return entry.message
 
         elif role == Qt.ItemDataRole.ForegroundRole:
-            return LogSeverity.get_color(entry.level)
+            return _resolve_level_color(
+                entry.level,
+                dark=self._dark_mode,
+                overrides=self._color_overrides,
+                custom_override=self._custom_color_override,
+            )
 
         elif role == Qt.ItemDataRole.FontRole and col == self.COL_LVL:
             return self._bold_font
@@ -591,9 +832,65 @@ class LogMetricsModel(QStandardItemModel):
         self._origins_item: QStandardItem | None = None
 
         self._updating_checks: bool = False
+        self._dark_mode: bool = True
+        self._color_overrides: dict[str, QColor] = {}
+        self._custom_color_override: QColor | None = None
 
         self._init_rows()
         self.itemChanged.connect(self._on_item_changed)
+
+    def _refresh_level_colors(self) -> None:
+        """Update ``ForegroundRole`` on all child level items without filter emits."""
+        prev_updating = self._updating_checks
+        self._updating_checks = True
+        try:
+            for lvl, (lvl_item, count_item) in self._metrics_items.items():
+                if lvl == "TOTAL":
+                    continue
+                fg_color = _resolve_level_color(
+                    lvl,
+                    dark=self._dark_mode,
+                    overrides=self._color_overrides,
+                    custom_override=self._custom_color_override,
+                )
+                lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+                count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+        finally:
+            self._updating_checks = prev_updating
+
+    def set_dark_mode(self, dark: bool) -> None:
+        """
+        Switch the fallback built-in severity palette between dark and light.
+
+        Parameters
+        ----------
+        dark : bool
+            ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
+        """
+        if self._dark_mode == dark:
+            return
+        self._dark_mode = dark
+        self._refresh_level_colors()
+
+    def set_colors(self, colors: ColorInput) -> None:
+        """
+        Apply per-model severity color overrides and update sidebar rows.
+
+        Parameters
+        ----------
+        colors : LogColors | Mapping[str, str | QColor]
+            Palette dataclass or mapping of severity names to colors.
+        """
+        self._color_overrides, self._custom_color_override = _coerce_colors(colors)
+        self._refresh_level_colors()
+
+    def reset_colors(self) -> None:
+        """Clear all color overrides and revert sidebar rows to built-in colors."""
+        if not self._color_overrides and self._custom_color_override is None:
+            return
+        self._color_overrides.clear()
+        self._custom_color_override = None
+        self._refresh_level_colors()
 
     def _init_rows(self) -> None:
         self.setColumnCount(2)
@@ -655,7 +952,12 @@ class LogMetricsModel(QStandardItemModel):
                 self._metrics_items[lvl] = (lvl_item, count_item)
                 self.appendRow([lvl_item, count_item])
             else:
-                fg_color = LogSeverity.get_color(lvl)
+                fg_color = _resolve_level_color(
+                    lvl,
+                    dark=self._dark_mode,
+                    overrides=self._color_overrides,
+                    custom_override=self._custom_color_override,
+                )
                 lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
                 count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
                 self._metrics_items[lvl] = (lvl_item, count_item)
