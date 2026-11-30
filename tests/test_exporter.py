@@ -76,3 +76,11 @@ class TestLogExporter:
 
         no_ts = LogEntry(timestamp="", level="ERROR", message="Only level")
         assert LogExporter.format_text_line(no_ts) == "[ERROR] Only level\n"
+
+        origin_no_ts = LogEntry(
+            timestamp="", level="INFO", origin="auth_service", message="Origin only"
+        )
+        assert (
+            LogExporter.format_text_line(origin_no_ts)
+            == "auth_service - INFO - Origin only\n"
+        )

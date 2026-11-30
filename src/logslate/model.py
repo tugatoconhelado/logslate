@@ -116,23 +116,24 @@ class LoguruMessage(Protocol):
         ...
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class LogEntry:
     """
-    Standardized immutable representation of a log record.
+    Standardized representation of a log record.
 
     Attributes
     ----------
     timestamp : str
-        String timestamp of the log event.
+        Formatted timestamp string of the log event.
     level : str
-        Normalized severity level string.
-    origin : str, optional
-            Logger name or module identifier, by default "".
+        Normalized severity level name (e.g., ``"INFO"``, ``"ERROR"``).
     message : str
-        Log message content.
+        Log message text (may contain multiple lines for stack traces).
+    origin : str, default=""
+        Logger name or module identifier.
     raw : Any, optional
-        Reference to original source object (e.g., logging.LogRecord or dict).
+        Reference to original source object (e.g., mapping or raw line),
+        or ``None`` when dropped to avoid retaining traceback frame references.
     """
 
     timestamp: str
@@ -141,24 +142,51 @@ class LogEntry:
     origin: str = ""
     raw: Any = None
 
+    @staticmethod
+    def _first_present(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> object:
+        """
+        Return the first non-empty, non-``None`` value for ``keys`` in ``mapping``.
+
+        Preserves falsy numeric values such as ``0`` (e.g., ``logging.NOTSET``).
+
+        Parameters
+        ----------
+        mapping : Mapping[str, Any]
+            Source mapping to search.
+        keys : tuple[str, ...]
+            Candidate key names in lookup priority order.
+
+        Returns
+        -------
+        object
+            First matching value that is neither ``None`` nor ``""``, or ``""``
+            if none match.
+        """
+        for key in keys:
+            if key in mapping:
+                value = mapping[key]
+                if value is not None and value != "":
+                    return value
+        return ""
+
     @classmethod
     def from_object(cls, obj: LogInput) -> LogEntry:
         """
-        Convert an arbitrary incoming logging object into a standardized LogEntry.
+        Convert an incoming log object into a standardized ``LogEntry``.
 
-        Supports logging.LogRecord instances, dict/Mapping instances (with various
-        standard key names), Loguru messages, LogEntry instances (pass-through),
-        and raw strings.
+        Supports ``LogEntry`` instances (pass-through), Loguru ``Message``
+        objects, ``logging.LogRecord`` instances, ``dict``/``Mapping`` objects
+        with common key aliases, and plain strings.
 
         Parameters
         ----------
         obj : LogInput
-            The raw log record to convert.
+            Raw log record to convert.
 
         Returns
         -------
         LogEntry
-            The standardized log entry.
+            Standardized log entry.
         """
         if isinstance(obj, cls):
             return obj
@@ -202,31 +230,17 @@ class LogEntry:
 
         elif isinstance(obj, Mapping):
             ts = str(
-                obj.get("timestamp")
-                or obj.get("time")
-                or obj.get("@timestamp")
-                or obj.get("date")
-                or ""
+                cls._first_present(obj, ("timestamp", "time", "@timestamp", "date"))
             )
-            level_raw = (
-                obj.get("level")
-                or obj.get("levelname")
-                or obj.get("severity")
-                or obj.get("levelno")
-                or ""
+            level_raw = cls._first_present(
+                obj, ("level", "levelname", "severity", "levelno")
             )
-            level = LogSeverity.normalize(level_raw)
+            level = LogSeverity.normalize(
+                level_raw if isinstance(level_raw, str | int) else None
+            )
 
-            origin = str(
-                obj.get("origin") or obj.get("logger") or obj.get("name") or ""
-            )
-            msg = str(
-                obj.get("message")
-                or obj.get("msg")
-                or obj.get("text")
-                or obj.get("content")
-                or ""
-            )
+            origin = str(cls._first_present(obj, ("origin", "logger", "name")))
+            msg = str(cls._first_present(obj, ("message", "msg", "text", "content")))
 
             return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=obj)
 
@@ -248,10 +262,10 @@ LogInput: TypeAlias = (
 
 class LogTableModel(QAbstractTableModel):
     """
-    Virtual QAbstracTableModel backing the QTableView.
+    Virtual ``QAbstractTableModel`` backing the log ``QTableView``.
 
-    Stores only LogEntry dataclasses in memory and computes cell data lazily
-    on demand for visible rows.
+    Stores ``LogEntry`` dataclasses in a bounded ring buffer and computes cell
+    data lazily on demand for visible rows.
     """
 
     COL_TS = 0
@@ -276,7 +290,7 @@ class LogTableModel(QAbstractTableModel):
         self._bold_font.setBold(True)
 
     # =========================================================================
-    # QAbstracTableModel overrides
+    # QAbstractTableModel overrides
     # =========================================================================
 
     def rowCount(
@@ -444,20 +458,28 @@ class LogTableModel(QAbstractTableModel):
     # Formatting preview and expansion
     # =========================================================================
 
+    @property
+    def expanded_rows(self) -> frozenset[int]:
+        """Return a read-only snapshot of currently expanded source row indices."""
+        return frozenset(self._expanded_rows)
+
     def toggle_expansion(self, row: int) -> bool:
         """
-        Toggle multiline expansion state for a source row.
+        Toggle multi-line expansion state for a source row.
 
         Parameters
         ----------
         row : int
-            The row index to toggle expansion for.
+            Zero-based source row index to expand or collapse.
 
         Returns
         -------
         bool
-            True if the row is now expanded, False if collapsed.
+            ``True`` if the row is now expanded, ``False`` if collapsed or if
+            ``row`` is out of bounds.
         """
+        if not (0 <= row < len(self._entries)):
+            return False
         if row in self._expanded_rows:
             self._expanded_rows.remove(row)
             expanded = False
@@ -471,22 +493,24 @@ class LogTableModel(QAbstractTableModel):
     @classmethod
     def format_preview(cls, message: str, max_lines: int | None = None) -> str:
         """
-        Truncate message to max_lines if it exceeds the limit.
+        Truncate a multi-line message to ``max_lines`` for collapsed display.
 
         Parameters
         ----------
         message : str
-            The log message to format.
-        max_lines : int, optional
-            Maximum number of lines to display. If None, defaults to
-            MAX_DEFAULT_LINES.
+            Full log message text.
+        max_lines : int | None, optional
+            Maximum number of lines to display. Defaults to
+            ``MAX_DEFAULT_LINES`` when ``None``.
 
         Returns
         -------
         str
-            The formatted message, truncated with an ellipsis if necessary.
-
+            Original message if within ``max_lines``, otherwise a truncated
+            preview indicating how many lines are hidden.
         """
+        if "\n" not in message and "\r" not in message:
+            return message
         limit = cls.MAX_DEFAULT_LINES if max_lines is None else max_lines
         lines = message.splitlines()
         if len(lines) <= limit:
@@ -584,71 +608,120 @@ class LogMetricsModel(QStandardItemModel):
     # =========================================================================
 
     def _add_level_row(self, lvl: str) -> None:
-        """Create a row for TOTAL (root) or a child severity level with a checkbox."""
-        self._counts[lvl] = 0
-        lvl_item = QStandardItem(lvl)
-        lvl_item.setEditable(False)
-        lvl_item.setCheckable(True)
-        lvl_item.setCheckState(Qt.CheckState.Checked)
+        """
+        Create a row for ``TOTAL`` (root) or a child severity level.
 
-        count_item = QStandardItem("0")
-        count_item.setEditable(False)
+        Sets all item roles before attaching the row to the model and guards
+        against re-entrant ``itemChanged`` signals. Dynamic children inherit
+        ``Unchecked`` when ``TOTAL`` is currently unchecked so the active
+        filter remains consistent.
 
-        if lvl == "TOTAL":
-            lvl_item.setAutoTristate(True)
-            total_font = QFont()
-            total_font.setBold(True)
-            lvl_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
-            count_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+        Parameters
+        ----------
+        lvl : str
+            Severity level name (``"TOTAL"`` or a normalized level).
+        """
+        prev_updating = self._updating_checks
+        self._updating_checks = True
+        try:
+            self._counts[lvl] = 0
+            lvl_item = QStandardItem(lvl)
+            lvl_item.setEditable(False)
+            lvl_item.setCheckable(True)
 
-            self.appendRow([lvl_item, count_item])
-            self._total_item = lvl_item
-        else:
-            fg_color = LogSeverity.get_color(lvl)
-            lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-            count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-
-            if self._total_item is not None:
-                self._total_item.appendRow([lvl_item, count_item])
-
+            if (
+                lvl != "TOTAL"
+                and self._total_item is not None
+                and self._total_item.checkState() == Qt.CheckState.Unchecked
+            ):
+                initial_state = Qt.CheckState.Unchecked
             else:
-                self.appendRow([lvl_item, count_item])
+                initial_state = Qt.CheckState.Checked
+            lvl_item.setCheckState(initial_state)
 
-        lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
-        count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-        self._metrics_items[lvl] = (lvl_item, count_item)
+            count_item = QStandardItem("0")
+            count_item.setEditable(False)
+
+            lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
+            count_item.setData(0, role=Qt.ItemDataRole.UserRole)
+
+            if lvl == "TOTAL":
+                lvl_item.setAutoTristate(True)
+                total_font = QFont()
+                total_font.setBold(True)
+                lvl_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+                count_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
+                self._total_item = lvl_item
+                self._metrics_items[lvl] = (lvl_item, count_item)
+                self.appendRow([lvl_item, count_item])
+            else:
+                fg_color = LogSeverity.get_color(lvl)
+                lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+                count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+                self._metrics_items[lvl] = (lvl_item, count_item)
+                if self._total_item is not None:
+                    self._total_item.appendRow([lvl_item, count_item])
+                else:
+                    self.appendRow([lvl_item, count_item])
+        finally:
+            self._updating_checks = prev_updating
 
     def _add_origin_row(self, origin: str) -> None:
-        """Create a row for ORIGINS (root) or a child origin with a checkbox."""
-        self._origin_counts[origin] = 0
+        """
+        Create a row for ``ORIGINS`` (root) or a child logger/module origin.
 
-        orig_item = QStandardItem(origin)
-        orig_item.setEditable(False)
-        orig_item.setCheckable(True)
-        orig_item.setCheckState(Qt.CheckState.Checked)
+        Sets all item roles before attaching the row to the model and guards
+        against re-entrant ``itemChanged`` signals. Dynamic children inherit
+        ``Unchecked`` when ``ORIGINS`` is currently unchecked so the active
+        filter remains consistent.
 
-        count_item = QStandardItem("0")
-        count_item.setEditable(False)
+        Parameters
+        ----------
+        origin : str
+            Origin key (``"ORIGINS"`` or a cleaned logger/module name).
+        """
+        prev_updating = self._updating_checks
+        self._updating_checks = True
+        try:
+            self._origin_counts[origin] = 0
 
-        if origin == "ORIGINS":
-            orig_item.setAutoTristate(True)
-            bold_font = QFont()
-            bold_font.setBold(True)
-            orig_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-            count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-            self.appendRow([orig_item, count_item])
-            self._origins_item = orig_item
+            orig_item = QStandardItem(origin)
+            orig_item.setEditable(False)
+            orig_item.setCheckable(True)
 
-        else:
-            if self._origins_item is not None:
-                self._origins_item.appendRow([orig_item, count_item])
-
+            if (
+                origin != "ORIGINS"
+                and self._origins_item is not None
+                and self._origins_item.checkState() == Qt.CheckState.Unchecked
+            ):
+                initial_state = Qt.CheckState.Unchecked
             else:
-                self.appendRow([orig_item, count_item])
+                initial_state = Qt.CheckState.Checked
+            orig_item.setCheckState(initial_state)
 
-        orig_item.setData(origin, role=Qt.ItemDataRole.UserRole)
-        count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-        self._origin_items[origin] = (orig_item, count_item)
+            count_item = QStandardItem("0")
+            count_item.setEditable(False)
+
+            orig_item.setData(origin, role=Qt.ItemDataRole.UserRole)
+            count_item.setData(0, role=Qt.ItemDataRole.UserRole)
+
+            if origin == "ORIGINS":
+                orig_item.setAutoTristate(True)
+                bold_font = QFont()
+                bold_font.setBold(True)
+                orig_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+                count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+                self._origins_item = orig_item
+                self._origin_items[origin] = (orig_item, count_item)
+                self.appendRow([orig_item, count_item])
+            else:
+                self._origin_items[origin] = (orig_item, count_item)
+                if self._origins_item is not None:
+                    self._origins_item.appendRow([orig_item, count_item])
+                else:
+                    self.appendRow([orig_item, count_item])
+        finally:
+            self._updating_checks = prev_updating
 
     def _on_item_changed(self, item: QStandardItem) -> None:
         """Synchronize checkbox states and emit checked levels or origins."""
@@ -723,23 +796,26 @@ class LogMetricsModel(QStandardItemModel):
 
     def increment(self, level: str, count: int = 1) -> None:
         """
-        Increment the count for a specific level and the TOTAL count.
+        Adjust the count for a specific severity level and ``TOTAL``.
+
+        Counts are clamped to a minimum of ``0``. Passing the reserved root
+        key ``"TOTAL"`` is ignored to prevent double-counting.
 
         Parameters
         ----------
-        level: str
-            Normalized severity level string.
+        level : str
+            Severity level name (normalized via ``LogSeverity.normalize``).
         count : int, default=1
-            Number of records to add to the counter.
+            Delta to apply (positive to increment, negative to decrement).
         """
         norm_level = LogSeverity.normalize(level)
+        if norm_level == "TOTAL":
+            return
         if norm_level not in self._metrics_items:
-            self._add_level_row(
-                norm_level
-            )  # <-- Dynamically adds custom level to sidebar!
+            self._add_level_row(norm_level)
             self.checked_levels_changed.emit(self.get_checked_levels())
-        self._counts[norm_level] += count
-        self._counts["TOTAL"] += count
+        self._counts[norm_level] = max(0, self._counts[norm_level] + count)
+        self._counts["TOTAL"] = max(0, self._counts["TOTAL"] + count)
         self._metrics_items[norm_level][1].setText(str(self._counts[norm_level]))
         self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
 
@@ -790,21 +866,28 @@ class LogMetricsModel(QStandardItemModel):
 
     def increment_origin(self, origin: str, count: int = 1) -> None:
         """
-        Increment the count for a specific logger/module origin.
+        Adjust the count for a specific logger/module origin and ``ORIGINS``.
+
+        Counts are clamped to a minimum of ``0``. Passing the reserved root
+        key ``"ORIGINS"`` is ignored to prevent double-counting.
 
         Parameters
         ----------
         origin : str
-            Logger or module name string.
+            Logger or module name string (empty strings map to ``"(default)"``).
         count : int, default=1
-            Number of records to add to the counter.
+            Delta to apply (positive to increment, negative to decrement).
         """
         clean_origin: str = origin.strip() if origin else "(default)"
+        if clean_origin == "ORIGINS":
+            return
         if clean_origin not in self._origin_items:
             self._add_origin_row(clean_origin)
             self.checked_origins_changed.emit(self.get_checked_origins())
-        self._origin_counts[clean_origin] += count
-        self._origin_counts["ORIGINS"] += count
+        self._origin_counts[clean_origin] = max(
+            0, self._origin_counts[clean_origin] + count
+        )
+        self._origin_counts["ORIGINS"] = max(0, self._origin_counts["ORIGINS"] + count)
         self._origin_items[clean_origin][1].setText(
             str(self._origin_counts[clean_origin])
         )
@@ -908,10 +991,25 @@ class LogFilterModel(QSortFilterProxyModel):
         self.invalidate()
 
     def set_allowed_levels(self, levels: set[str] | None) -> None:
-        """Filter rows to only the specified set of levels (or None to show all)."""
-        if self._allowed_levels == levels:
+        """
+        Filter rows to only the specified severity levels.
+
+        Level names are normalized via ``LogSeverity.normalize`` so lowercase
+        or alias inputs (e.g., ``{"info", "warn"}``) match consistently.
+
+        Parameters
+        ----------
+        levels : set[str] | None
+            Allowed severity names, or ``None`` to show all levels.
+        """
+        normalized = (
+            {LogSeverity.normalize(lvl) for lvl in levels}
+            if levels is not None
+            else None
+        )
+        if self._allowed_levels == normalized:
             return
-        self._allowed_levels = set(levels) if levels is not None else None
+        self._allowed_levels = normalized
         self.invalidate()
 
     def set_level_filter(self, level: str | None) -> None:

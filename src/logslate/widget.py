@@ -5,13 +5,22 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QModelIndex,
+    QPoint,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QAction,
     QClipboard,
     QCloseEvent,
     QFont,
     QFontDatabase,
+    QFontMetrics,
     QGuiApplication,
     QKeySequence,
     QShortcut,
@@ -34,8 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from logslate.exporter import LogExporter
-
+from .exporter import LogExporter
 from .model import LogEntry, LogFilterModel, LogInput, LogMetricsModel, LogTableModel
 from .reader import LogFileReaderThread
 
@@ -43,7 +51,23 @@ __all__ = ["LogViewerWidget"]
 
 
 class LogViewerWidget(QWidget):
-    """A QWidget that displays log entries in a table with filtering and metrics."""
+    """
+    Reusable ``QWidget`` for viewing, filtering, and exporting log entries.
+
+    Attributes
+    ----------
+    log_received : Signal(object)
+        Thread-safe entry point signal for incoming log records.
+    alert_logged : Signal(object)
+        Emitted with each flushed ``LogEntry`` whose level is ``ERROR`` or
+        ``CRITICAL``.
+    file_load_started : Signal(str)
+        Emitted with the file path string when asynchronous file loading begins.
+    file_load_completed : Signal(int)
+        Emitted with the total number of parsed entries when file loading ends.
+    file_load_error : Signal(str)
+        Emitted with an error message when file loading fails.
+    """
 
     log_received = Signal(object)
     alert_logged = Signal(object)
@@ -88,6 +112,7 @@ class LogViewerWidget(QWidget):
         self._auto_scroll: bool = True
         self._updating_view: bool = False
         self._pending_logs: list[LogEntry] = []
+        self._sized_proxy_rows: dict[int, int] = {}
 
         self._flush_timer = QTimer(self)
         self._flush_timer.setSingleShot(True)
@@ -98,6 +123,11 @@ class LogViewerWidget(QWidget):
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(150)  # Debounce filter input
         self._filter_timer.timeout.connect(self._apply_text_filter)
+
+        self._row_height_timer = QTimer(self)
+        self._row_height_timer.setSingleShot(True)
+        self._row_height_timer.setInterval(50)  # Debounce message column resize
+        self._row_height_timer.timeout.connect(self._on_row_height_timer_timeout)
 
         self.table_model = LogTableModel(self, max_entries=max_entries)
         self.metrics_model = LogMetricsModel(self)
@@ -114,6 +144,10 @@ class LogViewerWidget(QWidget):
         self.set_sidebar_visible(show_sidebar)
         self.set_toolbar_visible(show_toolbar)
         self.set_statusbar_visible(show_statusbar)
+
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
 
     # =========================================================================
     # UI connections and visibility
@@ -182,7 +216,7 @@ class LogViewerWidget(QWidget):
         self.level_tree.setRootIsDecorated(True)
         self.level_tree.expandAll()
         self.level_tree.setToolTip(
-            "Select a log level to filter the log entries displayed in the table."
+            "Check or uncheck severity levels and origins to filter the log table."
         )
         self.level_tree.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
@@ -198,10 +232,16 @@ class LogViewerWidget(QWidget):
         self.log_table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.log_table.setWordWrap(True)
         self.log_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        font: QFont = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPointSize(10)
+        self.log_table.setFont(font)
+        self._default_row_height: int = max(24, QFontMetrics(font).height() + 8)
+
         v_header = self.log_table.verticalHeader()
         v_header.setVisible(False)
         v_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        v_header.setDefaultSectionSize(24)
+        v_header.setDefaultSectionSize(self._default_row_height)
         self.log_table.horizontalHeader().setHighlightSections(False)
 
         header = self.log_table.horizontalHeader()
@@ -214,10 +254,6 @@ class LogViewerWidget(QWidget):
         self.log_table.setColumnWidth(1, 90)
         self.log_table.setColumnWidth(2, 140)
 
-        font: QFont = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        font.setPointSize(10)
-        self.log_table.setFont(font)
-
         self.splitter.addWidget(self.log_table)
         self.splitter.setSizes([220, 880])
 
@@ -225,8 +261,9 @@ class LogViewerWidget(QWidget):
         self.status_widget = QWidget(self)
         self.status_layout = QHBoxLayout(self.status_widget)
         self.status_layout.setContentsMargins(6, 2, 6, 4)
-        self.status_lbl = QLabel("Showing 0 logs", self)
+        self.status_lbl = QLabel(self)
         self.filter_status_lbl = QLabel("Level Filter: All", self)
+        self._update_status()
 
         self.status_layout.addWidget(self.status_lbl, stretch=1)
         self.status_layout.addWidget(self.filter_status_lbl)
@@ -255,16 +292,44 @@ class LogViewerWidget(QWidget):
         self.log_table.verticalScrollBar().valueChanged.connect(
             self._check_smart_auto_scroll
         )
+        self.filter_model.layoutChanged.connect(self._on_proxy_rows_changed)
+        self.filter_model.modelReset.connect(self._on_proxy_rows_changed)
+        self.filter_model.rowsRemoved.connect(self._on_proxy_rows_changed)
+        self.filter_model.rowsInserted.connect(self._on_proxy_rows_changed)
+        self.log_table.horizontalHeader().sectionResized.connect(
+            self._on_header_section_resized
+        )
 
     def setup_shortcuts(self) -> None:
-        """Set up keyboard shortcuts for common actions."""
-        self.open_btn.setShortcut("Ctrl+O")
+        """
+        Configure widget-scoped keyboard shortcuts for open and copy actions.
+
+        Both shortcuts use ``WidgetWithChildrenShortcut`` context so embedded
+        viewers do not collide with host window shortcuts such as ``Ctrl+O``.
+        """
+        self.open_file_shortcut = QShortcut(
+            QKeySequence.StandardKey.Open,
+            self,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+        )
+        self.open_file_shortcut.activated.connect(self._on_open_shortcut_activated)
+
         self.copy_msg_shortcut = QShortcut(
             QKeySequence.StandardKey.Copy,
             self.log_table,
             context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
         )
         self.copy_msg_shortcut.activated.connect(self._copy_selected_messages)
+
+    @Slot()
+    def _on_open_shortcut_activated(self) -> None:
+        """Trigger the Open File dialog only when the Open button is active."""
+        if (
+            not self.toolbar_widget.isHidden()
+            and not self.open_btn.isHidden()
+            and self.open_btn.isEnabled()
+        ):
+            self._on_open_file_clicked()
 
     @Slot(bool)
     def set_open_button_visible(self, visible: bool) -> None:
@@ -342,16 +407,14 @@ class LogViewerWidget(QWidget):
 
     def add_marker(self, label: str = "Marker") -> None:
         """
-        Insert a visual separator row into the log stream.
+        Insert a visual separator row stamped with the current local time.
 
         Parameters
         ----------
         label : str, default="Marker"
             Descriptive text label displayed inside the separator row.
         """
-        ts: str = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[
-            :-3
-        ]
+        ts: str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         entry = LogEntry(
             timestamp=ts,
             level="MARKER",
@@ -366,8 +429,11 @@ class LogViewerWidget(QWidget):
 
     @Slot()
     def clear_table(self) -> None:
-        """Clear all log entries from the table and reset metrics."""
+        """Stop any active file load and clear all log entries and metrics."""
+        self._stop_reader_thread()
+        self.open_btn.setEnabled(True)
         self._flush_timer.stop()
+        self._row_height_timer.stop()
         self._pending_logs.clear()
         self.table_model.clear_entries()
         self.metrics_model.clear_metrics()
@@ -460,17 +526,17 @@ class LogViewerWidget(QWidget):
         menu = QMenu(self)
         has_selection: bool = bool(self.log_table.selectionModel().selectedRows())
 
-        copy_msg_action = QAction("Copy Message (s)", self)
+        copy_msg_action = QAction("Copy Message(s)", self)
         copy_msg_action.setEnabled(has_selection)
         copy_msg_action.triggered.connect(self._copy_selected_messages)
         menu.addAction(copy_msg_action)
 
-        copy_row_action = QAction("Copy full row (s)", self)
+        copy_row_action = QAction("Copy Full Row(s)", self)
         copy_row_action.setEnabled(has_selection)
         copy_row_action.triggered.connect(self._copy_selected_rows)
         menu.addAction(copy_row_action)
 
-        export_action = QAction("Export selected row(s)...", self)
+        export_action = QAction("Export Selected Row(s)...", self)
         export_action.setEnabled(has_selection)
         export_action.triggered.connect(self._export_selected_rows)
         menu.addAction(export_action)
@@ -488,8 +554,11 @@ class LogViewerWidget(QWidget):
         menu.exec(self.log_table.viewport().mapToGlobal(pos))
 
     def _copy_selected_messages(self) -> None:
-        """Copy selected message text cells to the clipboard."""
-        selection = self.log_table.selectionModel().selectedRows(LogTableModel.COL_MSG)
+        """Copy selected message cells in ascending row order to the clipboard."""
+        selection = sorted(
+            self.log_table.selectionModel().selectedRows(LogTableModel.COL_MSG),
+            key=lambda idx: idx.row(),
+        )
         if not selection:
             return
 
@@ -502,8 +571,11 @@ class LogViewerWidget(QWidget):
         clipboard.setText("\n".join(lines))
 
     def _copy_selected_rows(self) -> None:
-        """Copy selected rows to clipboard."""
-        selection = self.log_table.selectionModel().selectedRows(LogTableModel.COL_TS)
+        """Copy selected rows in ascending row order as tab-separated lines."""
+        selection = sorted(
+            self.log_table.selectionModel().selectedRows(LogTableModel.COL_TS),
+            key=lambda idx: idx.row(),
+        )
         if not selection:
             return
 
@@ -581,11 +653,73 @@ class LogViewerWidget(QWidget):
         if not entry:
             return
 
+        proxy_row: int = proxy_index.row()
         is_expanded = self.table_model.toggle_expansion(source_row)
         if is_expanded:
-            self.log_table.resizeRowToContents(proxy_index.row())
+            self.log_table.resizeRowToContents(proxy_row)
+            self._sized_proxy_rows[proxy_row] = source_row
         else:
-            self.log_table.setRowHeight(proxy_index.row(), 24)
+            self.log_table.setRowHeight(proxy_row, self._default_row_height)
+            self._sized_proxy_rows.pop(proxy_row, None)
+
+    @Slot(int, int, int)
+    def _on_header_section_resized(
+        self, logical_index: int, _old_size: int, _new_size: int
+    ) -> None:
+        """Debounce expanded row height recalculation when Message column resizes."""
+        if logical_index == LogTableModel.COL_MSG and self.table_model.expanded_rows:
+            self._row_height_timer.start()
+
+    @Slot()
+    def _on_proxy_rows_changed(self) -> None:
+        """Synchronize expanded row heights after proxy layout/filter/eviction edits."""
+        self._sync_expanded_row_heights(force_resize=False)
+
+    @Slot()
+    def _on_row_height_timer_timeout(self) -> None:
+        """Recompute heights for visible expanded rows after a column width resize."""
+        self._sync_expanded_row_heights(force_resize=True)
+
+    def _sync_expanded_row_heights(self, *, force_resize: bool = False) -> None:
+        """
+        Re-synchronize visual row heights with currently expanded source rows.
+
+        Runs in O(k) where k is the number of expanded rows, with an immediate
+        no-op fast path when no rows are expanded or previously resized.
+
+        Parameters
+        ----------
+        force_resize : bool, default=False
+            When ``True`` (e.g., after the Message column width changes),
+            recompute heights even for proxy rows whose source row did not move.
+        """
+        expanded_source_rows = self.table_model.expanded_rows
+        if not self._sized_proxy_rows and not expanded_source_rows:
+            return
+
+        row_count = self.filter_model.rowCount()
+        new_sized: dict[int, int] = {}
+        for source_row in expanded_source_rows:
+            source_idx = self.table_model.index(source_row, LogTableModel.COL_MSG)
+            proxy_idx = self.filter_model.mapFromSource(source_idx)
+            if proxy_idx.isValid():
+                new_sized[proxy_idx.row()] = source_row
+
+        # Fast path: mapping unchanged (e.g., live append at bottom)
+        if not force_resize and new_sized == self._sized_proxy_rows:
+            return
+
+        # Reset proxy rows that used to be tall but are no longer expanded
+        for old_row in self._sized_proxy_rows:
+            if old_row not in new_sized and 0 <= old_row < row_count:
+                self.log_table.setRowHeight(old_row, self._default_row_height)
+
+        # Resize only newly expanded/moved proxy rows (or all visible on width resize)
+        for proxy_row, source_row in new_sized.items():
+            if force_resize or self._sized_proxy_rows.get(proxy_row) != source_row:
+                self.log_table.resizeRowToContents(proxy_row)
+
+        self._sized_proxy_rows = new_sized
 
     # =========================================================================
     # File handling
@@ -603,10 +737,27 @@ class LogViewerWidget(QWidget):
             self.load_log_file(file_path)
 
     def load_log_file(self, file_path: str | Path) -> None:
-        """Asynchronously load a log file in a background thread."""
+        """
+        Asynchronously load and parse a log file in a background thread.
+
+        Validates that ``file_path`` exists and refers to a regular file before
+        spawning a ``LogFileReaderThread``. Any in-progress read is cancelled
+        first.
+
+        Parameters
+        ----------
+        file_path : str | Path
+            Path to the ``.log``, ``.txt``, or ``.jsonl`` file to load.
+        """
         path_obj = Path(file_path)
         if not path_obj.exists():
             msg = f"File {file_path} not found."
+            self.status_lbl.setText(msg)
+            self.file_load_error.emit(msg)
+            return
+
+        if not path_obj.is_file():
+            msg = f"Invalid path: '{file_path}' is not a regular file."
             self.status_lbl.setText(msg)
             self.file_load_error.emit(msg)
             return
@@ -624,6 +775,7 @@ class LogViewerWidget(QWidget):
         self._reader_thread.progress_updated.connect(self._on_file_progress_updated)
         self._reader_thread.finished_reading.connect(self._on_file_read_finished)
         self._reader_thread.error_occurred.connect(self._on_file_read_error)
+        self._reader_thread.finished.connect(self._reader_thread.deleteLater)
         self._reader_thread.start()
 
     @Slot(list)
@@ -664,29 +816,42 @@ class LogViewerWidget(QWidget):
             QMessageBox.warning(self, "Log File Read Error", err_msg)
 
     def _stop_reader_thread(self) -> None:
-        """Disconnect and stop any currently running file reader thread."""
+        """Disconnect and cleanly stop any active file reader thread."""
         if self._reader_thread is not None:
+            thread = self._reader_thread
+            self._reader_thread = None
             try:
-                self._reader_thread.chunk_ready.disconnect(self._on_file_chunk_ready)
-                self._reader_thread.progress_updated.disconnect(
-                    self._on_file_progress_updated
-                )
-                self._reader_thread.finished_reading.disconnect(
-                    self._on_file_read_finished
-                )
-                self._reader_thread.error_occurred.disconnect(self._on_file_read_error)
+                thread.chunk_ready.disconnect(self._on_file_chunk_ready)
+                thread.progress_updated.disconnect(self._on_file_progress_updated)
+                thread.finished_reading.disconnect(self._on_file_read_finished)
+                thread.error_occurred.disconnect(self._on_file_read_error)
             except RuntimeError:
                 pass
-            if self._reader_thread.isRunning():
-                self._reader_thread.cancel()
-                self._reader_thread.wait(2000)
-            self._reader_thread = None
+            try:
+                if thread.isRunning():
+                    thread.cancel()
+                    thread.wait(2000)
+            except RuntimeError:
+                pass
 
-    def closeEvent(self, event: QCloseEvent) -> None:
-        """Ensure background reader thread is cleanly stopped when widget closes."""
+    @Slot()
+    def shutdown(self) -> None:
+        """
+        Stop timers and background reader threads for safe teardown.
+
+        Safe to call multiple times. Automatically invoked from ``closeEvent``
+        and connected to ``QCoreApplication.aboutToQuit`` so embedded widgets
+        inside docks or tabs shut down cleanly before Qt teardown.
+        """
         self._flush_timer.stop()
         self._filter_timer.stop()
+        self._row_height_timer.stop()
         self._stop_reader_thread()
+        self.open_btn.setEnabled(True)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Ensure timers and background threads stop when the widget closes."""
+        self.shutdown()
         super().closeEvent(event)
 
 
