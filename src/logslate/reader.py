@@ -100,9 +100,7 @@ class LogParser:
         if match_lvl:
             level = LogSeverity.normalize(match_lvl.group("level"))
             msg = match_lvl.group("message")
-            return LogEntry(
-                timestamp="", level=level, message=msg, raw=stripped
-            )
+            return LogEntry(timestamp="", level=level, message=msg, raw=stripped)
 
         # Fallback: Treat as unstructured line (e.g. traceback continuation)
         return LogEntry(
@@ -121,12 +119,11 @@ class LogParser:
         ----------
         pattern : str | re.Pattern[str]
             Regex pattern containing named groups:
-            `(?P<timestamp>...)`, `(?P<level>...)`, `(?P<origin>...)`, `(?P<message>...)`.
+            `(?P<timestamp>...)`, `(?P<level>...)`, `(?P<origin>...)`,
+            `(?P<message>...)`.
         """
         compiled = (
-            re.compile(pattern, re.IGNORECASE)
-            if isinstance(pattern, str)
-            else pattern
+            re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else pattern
         )
         cls._CUSTOM_PATTERNS.insert(0, compiled)
 
@@ -153,15 +150,14 @@ class LogParser:
                 raw_text = str(data.get("text") or "")
                 msg = f"{msg} | {exc.get('type')}: {exc.get('value')}"
                 if "\n" in raw_text:
-                    # Everything after the first newline in `data["text"]` is the traceback
+                    # Everything after the first newline in `data["text"]`
+                    # is the traceback
                     traceback_str = raw_text.split("\n", 1)[1].rstrip()
                     msg = f"{msg}\n{traceback_str}"
 
             return LogEntry(
                 timestamp=str(
-                    time_val.get("repr", "")
-                    if isinstance(time_val, dict)
-                    else time_val
+                    time_val.get("repr", "") if isinstance(time_val, dict) else time_val
                 ),
                 level=LogSeverity.normalize(
                     lvl_val.get("name", "INFO")
@@ -262,9 +258,7 @@ class LogFileReaderThread(QThread):
                         break
 
                     lines_read += 1
-                    total_bytes_read += len(
-                        line.encode("utf-8", errors="replace")
-                    )
+                    total_bytes_read += len(line.encode("utf-8", errors="replace"))
 
                     entry = LogParser.parse_line(line)
                     if entry is None:
@@ -279,9 +273,7 @@ class LogFileReaderThread(QThread):
                             total_entries += 1
                             if len(chunk) >= self._chunk_size:
                                 self.chunk_ready.emit(list(chunk))
-                                self.progress_updated.emit(
-                                    lines_read, total_bytes_read
-                                )
+                                self.progress_updated.emit(lines_read, total_bytes_read)
                                 chunk.clear()
 
                         current_entry = entry
@@ -313,11 +305,9 @@ class LogFileReaderThread(QThread):
             )
             return
         except OSError as exc:
-            self.error_occurred.emit(
-                f"OS I/O error reading '{self._file_path}': {exc}"
-            )
+            self.error_occurred.emit(f"OS I/O error reading '{self._file_path}': {exc}")
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.error_occurred.emit(
                 f"Unexpected error parsing '{self._file_path}': {exc}"
             )

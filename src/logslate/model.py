@@ -1,20 +1,27 @@
+"""Definition of LogEntry, LogSeverity, and Qt models for display and filtering."""
+
+from __future__ import annotations
+
 import dataclasses
 import datetime
 import logging
 import re
 import traceback
-from collections.abc import Sequence
-from typing import Any, ClassVar
+from collections.abc import Mapping, Sequence
+from typing import Any, ClassVar, Protocol, TypeAlias
 
 from PySide6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
+    QObject,
     QPersistentModelIndex,
     QSortFilterProxyModel,
     Qt,
     Signal,
 )
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
+
+_INVALID_INDEX = QModelIndex()
 
 
 class LogSeverity:
@@ -66,16 +73,12 @@ class LogSeverity:
     def register_level(cls, name: str, color: str | QColor) -> str:
         """Register a custom log level and its display color."""
         clean_name = name.strip().upper()
-        cls._COLORS[clean_name] = (
-            QColor(color) if isinstance(color, str) else color
-        )
+        cls._COLORS[clean_name] = QColor(color) if isinstance(color, str) else color
         return clean_name
 
     @classmethod
     def normalize(cls, level: str | int | None) -> str:
-        """
-        Normalize aliases and numbers while preserving custom level names.
-        """
+        """Normalize aliases and numbers while preserving custom level names."""
         if level is None:
             return cls.INFO
         if isinstance(level, int):
@@ -83,9 +86,7 @@ class LogSeverity:
                 return cls._ALIASES[level]
             # Check if a custom level name was registered in Python's logging module
             custom_name = logging.getLevelName(level)
-            if isinstance(custom_name, str) and not custom_name.startswith(
-                "Level "
-            ):
+            if isinstance(custom_name, str) and not custom_name.startswith("Level "):
                 return custom_name.strip().upper()
             return f"LEVEL {level}"
         if isinstance(level, str):
@@ -104,6 +105,15 @@ class LogSeverity:
         """Get the QColor for a standard or custom level."""
         norm = cls.normalize(level)
         return cls._COLORS.get(norm, cls.DEFAULT_CUSTOM_COLOR)
+
+
+class LoguruMessage(Protocol):
+    """Structural protocol matching a ``loguru.Message`` object."""
+
+    @property
+    def record(self) -> Mapping[str, Any]:
+        """Return the structured loguru record mapping."""
+        ...
 
 
 @dataclasses.dataclass
@@ -132,16 +142,17 @@ class LogEntry:
     raw: Any = None
 
     @classmethod
-    def from_object(cls, obj) -> LogEntry:
+    def from_object(cls, obj: LogInput) -> LogEntry:
         """
         Convert an arbitrary incoming logging object into a standardized LogEntry.
 
-        Supports logging.LogRecord instances, dict instances (with various standard
-        key names), LogEntry instances (pass-through), and raw strings.
+        Supports logging.LogRecord instances, dict/Mapping instances (with various
+        standard key names), Loguru messages, LogEntry instances (pass-through),
+        and raw strings.
 
         Parameters
         ----------
-        obj : Any
+        obj : LogInput
             The raw log record to convert.
 
         Returns
@@ -149,14 +160,13 @@ class LogEntry:
         LogEntry
             The standardized log entry.
         """
-
         if isinstance(obj, cls):
             return obj
 
-        elif hasattr(obj, "record") and isinstance(obj.record, dict):
-            # Loguru Message object is just a string with a record attribute
+        rec = getattr(obj, "record", None)
+        if isinstance(rec, Mapping):
+            # Loguru Message object is a str with a record mapping attribute
             # see https://loguru.readthedocs.io/en/stable/api/logger.html
-            rec = obj.record
             ts = rec["time"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             level = LogSeverity.normalize(rec["level"].name)
             origin = str(rec.get("name") or "")
@@ -165,15 +175,11 @@ class LogEntry:
             exc = rec.get("exception")
             if exc and exc.type is not None:
                 tb_str: str = "".join(
-                    traceback.format_exception(
-                        exc.type, exc.value, exc.traceback
-                    )
+                    traceback.format_exception(exc.type, exc.value, exc.traceback)
                 ).rstrip()
                 msg = f"{msg}\n{tb_str}" if msg else tb_str
 
-            return cls(
-                timestamp=ts, level=level, origin=origin, message=msg, raw=None
-            )
+            return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=None)
 
         elif isinstance(obj, logging.LogRecord):
             # Format timestamp from LogRecord created timestamp if possible
@@ -192,11 +198,9 @@ class LogEntry:
             elif obj.exc_text:
                 msg = f"{msg}\n{obj.exc_text}" if msg else str(obj.exc_text)
 
-            return cls(
-                timestamp=ts, level=level, origin=origin, message=msg, raw=None
-            )
+            return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=None)
 
-        elif isinstance(obj, dict):
+        elif isinstance(obj, Mapping):
             ts = str(
                 obj.get("timestamp")
                 or obj.get("time")
@@ -224,9 +228,7 @@ class LogEntry:
                 or ""
             )
 
-            return cls(
-                timestamp=ts, level=level, origin=origin, message=msg, raw=obj
-            )
+            return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=obj)
 
         # Fallback for raw string or other objects
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
@@ -237,6 +239,11 @@ class LogEntry:
             origin="",
             raw=obj,
         )
+
+
+LogInput: TypeAlias = (
+    LogEntry | logging.LogRecord | LoguruMessage | Mapping[str, Any] | str
+)
 
 
 class LogTableModel(QAbstractTableModel):
@@ -256,7 +263,9 @@ class LogTableModel(QAbstractTableModel):
 
     HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
 
-    def __init__(self, parent=None, max_entries: int = DEFAULT_MAX_ENTRIES):
+    def __init__(
+        self, parent: QObject | None = None, max_entries: int = DEFAULT_MAX_ENTRIES
+    ) -> None:
         super().__init__(parent)
 
         self._max_entries: int = max(10, max_entries)
@@ -271,16 +280,18 @@ class LogTableModel(QAbstractTableModel):
     # =========================================================================
 
     def rowCount(
-        self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()
+        self, parent: QModelIndex | QPersistentModelIndex = _INVALID_INDEX
     ) -> int:
+        """Return the number of rows in the model."""
         if parent.isValid():
             return 0
 
         return len(self._entries)
 
     def columnCount(
-        self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()
+        self, parent: QModelIndex | QPersistentModelIndex = _INVALID_INDEX
     ) -> int:
+        """Return the number of columns in the model."""
         if parent.isValid():
             return 0
         return len(self.HEADERS)
@@ -290,7 +301,8 @@ class LogTableModel(QAbstractTableModel):
         section: int,
         orientation: Qt.Orientation,
         role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> Any:
+    ) -> str | None:
+        """Return the header label for the given section and orientation."""
         if (
             orientation == Qt.Orientation.Horizontal
             and role == Qt.ItemDataRole.DisplayRole
@@ -303,7 +315,8 @@ class LogTableModel(QAbstractTableModel):
         self,
         index: QModelIndex | QPersistentModelIndex,
         role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> Any:
+    ) -> str | QColor | QFont | None:
+        """Return the data for the given index and role."""
         if not index.isValid():
             return None
 
@@ -348,17 +361,17 @@ class LogTableModel(QAbstractTableModel):
     # Adding entries
     # =========================================================================
 
-    def add_entry(self, log) -> LogEntry:
+    def add_entry(self, log: LogInput) -> LogEntry:
         """
         Append a single LogEntry row to the model.
 
         Parameters
         ----------
-        log: Any
-            A LogEntry instance, logging.LogRecord, dict, or raw string.
+        log : LogInput
+            A LogEntry instance, logging.LogRecord, loguru message, mapping, or str.
 
         Returns
-        ----------
+        -------
         entry : LogEntry
             LogEntry instance to insert.
         """
@@ -418,7 +431,7 @@ class LogTableModel(QAbstractTableModel):
         self.endInsertRows()
         return evicted
 
-    def clear_entries(self):
+    def clear_entries(self) -> None:
         """Clear all log rows from the model."""
         if not self._entries:
             return
@@ -452,9 +465,7 @@ class LogTableModel(QAbstractTableModel):
             self._expanded_rows.add(row)
             expanded = True
         msg_index = self.index(row, self.COL_MSG)
-        self.dataChanged.emit(
-            msg_index, msg_index, [Qt.ItemDataRole.DisplayRole]
-        )
+        self.dataChanged.emit(msg_index, msg_index, [Qt.ItemDataRole.DisplayRole])
         return expanded
 
     @classmethod
@@ -502,7 +513,8 @@ class LogTableModel(QAbstractTableModel):
         Returns
         -------
         LogEntry | None
-            The LogEntry at the specified row, or None if the row index is out of bounds.
+            The LogEntry at the specified row, or None if the row index
+            is out of bounds.
         """
         if 0 <= row < len(self._entries):
             return self._entries[row]
@@ -543,7 +555,7 @@ class LogMetricsModel(QStandardItemModel):
     checked_levels_changed = Signal(object)
     checked_origins_changed = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
         self._counts: dict[str, int] = {lvl: 0 for lvl in self.LEVELS}
@@ -559,7 +571,7 @@ class LogMetricsModel(QStandardItemModel):
         self._init_rows()
         self.itemChanged.connect(self._on_item_changed)
 
-    def _init_rows(self):
+    def _init_rows(self) -> None:
         self.setColumnCount(2)
         self.setHorizontalHeaderLabels(["Filter", "Count"])
         for lvl in self.LEVELS:
@@ -680,9 +692,7 @@ class LogMetricsModel(QStandardItemModel):
                 if root_item is not None and child_states:
                     if all(s == Qt.CheckState.Checked for s in child_states):
                         root_item.setCheckState(Qt.CheckState.Checked)
-                    elif all(
-                        s == Qt.CheckState.Unchecked for s in child_states
-                    ):
+                    elif all(s == Qt.CheckState.Unchecked for s in child_states):
                         root_item.setCheckState(Qt.CheckState.Unchecked)
                     else:
                         root_item.setCheckState(Qt.CheckState.PartiallyChecked)
@@ -696,9 +706,7 @@ class LogMetricsModel(QStandardItemModel):
             self.checked_levels_changed.emit(self.get_checked_levels())
 
     def get_checked_levels(self) -> set[str] | None:
-        """
-        Return the set of checked level names, or None if all levels are checked.
-        """
+        """Return the set of checked level names, or None if all levels are checked."""
         total_children = len(self._metrics_items) - 1
         checked = {
             name
@@ -713,7 +721,7 @@ class LogMetricsModel(QStandardItemModel):
     # Increment counts
     # =========================================================================
 
-    def increment(self, level: str, count: int = 1):
+    def increment(self, level: str, count: int = 1) -> None:
         """
         Increment the count for a specific level and the TOTAL count.
 
@@ -724,7 +732,6 @@ class LogMetricsModel(QStandardItemModel):
         count : int, default=1
             Number of records to add to the counter.
         """
-
         norm_level = LogSeverity.normalize(level)
         if norm_level not in self._metrics_items:
             self._add_level_row(
@@ -733,9 +740,7 @@ class LogMetricsModel(QStandardItemModel):
             self.checked_levels_changed.emit(self.get_checked_levels())
         self._counts[norm_level] += count
         self._counts["TOTAL"] += count
-        self._metrics_items[norm_level][1].setText(
-            str(self._counts[norm_level])
-        )
+        self._metrics_items[norm_level][1].setText(str(self._counts[norm_level]))
         self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
 
     def increment_batch(self, entries: Sequence[LogEntry]) -> None:
@@ -803,11 +808,9 @@ class LogMetricsModel(QStandardItemModel):
         self._origin_items[clean_origin][1].setText(
             str(self._origin_counts[clean_origin])
         )
-        self._origin_items["ORIGINS"][1].setText(
-            str(self._origin_counts["ORIGINS"])
-        )
+        self._origin_items["ORIGINS"][1].setText(str(self._origin_counts["ORIGINS"]))
 
-    def clear_metrics(self):
+    def clear_metrics(self) -> None:
         """Reset all metrics to zero."""
         for lvl in self._counts:
             self._counts[lvl] = 0
@@ -848,7 +851,7 @@ class LogMetricsModel(QStandardItemModel):
         return dict(self._counts)
 
     def get_checked_origins(self) -> set[str] | None:
-        """Return the set of checked origin names, or None if all origins are checked."""
+        """Return checked origin names, or None if all origins are checked."""
         total_children = len(self._origin_items) - 1
         if total_children <= 0:
             return None
@@ -863,7 +866,9 @@ class LogMetricsModel(QStandardItemModel):
 
 
 class LogFilterModel(QSortFilterProxyModel):
-    def __init__(self, parent=None):
+    """Filter model for log entries, supporting regex and level/origin filtering."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._text_filter: str = ""
         self._use_regex: bool = True
@@ -871,7 +876,7 @@ class LogFilterModel(QSortFilterProxyModel):
         self._allowed_origins: set[str] | None = None
         self._compiled_regex: re.Pattern[str] | None = None
 
-    def set_text_filter(self, text: str, use_regex: bool = True):
+    def set_text_filter(self, text: str, use_regex: bool = True) -> None:
         """
         Update the filter text or regex pattern and invalidate current filter.
 
@@ -896,18 +901,14 @@ class LogFilterModel(QSortFilterProxyModel):
                 self._compiled_regex = re.compile(text, re.IGNORECASE)
             except re.error:
                 # Fallback to literal match if regex is incomplete or invalid
-                self._compiled_regex = re.compile(
-                    re.escape(text), re.IGNORECASE
-                )
+                self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
         else:
             self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
 
         self.invalidate()
 
     def set_allowed_levels(self, levels: set[str] | None) -> None:
-        """
-        Filter rows to only the specified set of levels (or None to show all).
-        """
+        """Filter rows to only the specified set of levels (or None to show all)."""
         if self._allowed_levels == levels:
             return
         self._allowed_levels = set(levels) if levels is not None else None
@@ -958,10 +959,7 @@ class LogFilterModel(QSortFilterProxyModel):
         if entry is None:
             return False
 
-        if (
-            self._allowed_levels is not None
-            and entry.level not in self._allowed_levels
-        ):
+        if self._allowed_levels is not None and entry.level not in self._allowed_levels:
             return False
 
         if self._allowed_origins is not None:

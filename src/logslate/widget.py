@@ -1,17 +1,15 @@
-"""
-LogViewerWidget - A reusable QWidget for displaying and navigating log entries.
-"""
+"""Reusable QWidget for displaying and navigating log entries."""
 
 from __future__ import annotations
 
 import datetime
 from pathlib import Path
-from typing import Any
 
-from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QModelIndex, QPoint, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QClipboard,
+    QCloseEvent,
     QFont,
     QFontDatabase,
     QGuiApplication,
@@ -38,13 +36,15 @@ from PySide6.QtWidgets import (
 
 from logslate.exporter import LogExporter
 
-from .model import LogEntry, LogFilterModel, LogMetricsModel, LogTableModel
+from .model import LogEntry, LogFilterModel, LogInput, LogMetricsModel, LogTableModel
 from .reader import LogFileReaderThread
 
 __all__ = ["LogViewerWidget"]
 
 
 class LogViewerWidget(QWidget):
+    """A QWidget that displays log entries in a table with filtering and metrics."""
+
     log_received = Signal(object)
     alert_logged = Signal(object)
     file_load_started = Signal(str)
@@ -119,9 +119,8 @@ class LogViewerWidget(QWidget):
     # UI connections and visibility
     # =========================================================================
 
-    def init_ui(self):
+    def init_ui(self) -> None:
         """Initialize UI elements of the widget."""
-
         self.setWindowTitle("Log Viewer Widget")
 
         self.main_layout = QVBoxLayout()
@@ -144,8 +143,7 @@ class LogViewerWidget(QWidget):
             "Type to filter log entries (supports regex)"
         )
         self.filter_edit.setToolTip(
-            "Type plain text or a regular expression"
-            " to filter rows in real time."
+            "Type plain text or a regular expression to filter rows in real time."
         )
         self.filter_edit.setClearButtonEnabled(True)
         self.top_bar_layout.addWidget(self.filter_edit)
@@ -179,40 +177,27 @@ class LogViewerWidget(QWidget):
         self.level_tree.setDragEnabled(False)
         self.level_tree.setModel(self.metrics_model)
         self.level_tree.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
-        self.level_tree.setSelectionBehavior(
-            QTreeView.SelectionBehavior.SelectRows
-        )
-        self.level_tree.setSelectionMode(
-            QTreeView.SelectionMode.SingleSelection
-        )
+        self.level_tree.setSelectionBehavior(QTreeView.SelectionBehavior.SelectRows)
+        self.level_tree.setSelectionMode(QTreeView.SelectionMode.SingleSelection)
         self.level_tree.setRootIsDecorated(True)
         self.level_tree.expandAll()
         self.level_tree.setToolTip(
-            "Select a log level to filter the "
-            "log entries displayed in the table."
+            "Select a log level to filter the log entries displayed in the table."
         )
         self.level_tree.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
-        self.level_tree.header().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
-        )
+        self.level_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.splitter.addWidget(self.level_tree)
 
         # Central log table
         self.log_table = QTableView(self)
         self.log_table.setModel(self.filter_model)
         self.log_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
-        self.log_table.setSelectionBehavior(
-            QTableView.SelectionBehavior.SelectRows
-        )
-        self.log_table.setSelectionMode(
-            QTableView.SelectionMode.ExtendedSelection
-        )
+        self.log_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.log_table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.log_table.setWordWrap(True)
-        self.log_table.setContextMenuPolicy(
-            Qt.ContextMenuPolicy.CustomContextMenu
-        )
+        self.log_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         v_header = self.log_table.verticalHeader()
         v_header.setVisible(False)
         v_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
@@ -229,9 +214,7 @@ class LogViewerWidget(QWidget):
         self.log_table.setColumnWidth(1, 90)
         self.log_table.setColumnWidth(2, 140)
 
-        font: QFont = QFontDatabase.systemFont(
-            QFontDatabase.SystemFont.FixedFont
-        )
+        font: QFont = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(10)
         self.log_table.setFont(font)
 
@@ -253,13 +236,12 @@ class LogViewerWidget(QWidget):
         self.main_layout.addWidget(self.status_widget)
         self.setLayout(self.main_layout)
 
-    def setup_connections(self):
+    def setup_connections(self) -> None:
+        """Connect signals and slots for UI interactions."""
         self.clear_btn.clicked.connect(self.clear_table)
         self.autoscroll_check.toggled.connect(self.set_auto_scroll)
         self.filter_edit.textChanged.connect(self._on_filter_text_changed)
-        self.log_table.customContextMenuRequested.connect(
-            self._create_context_menu
-        )
+        self.log_table.customContextMenuRequested.connect(self._create_context_menu)
         self.log_received.connect(self.handle_log)
         self.open_btn.clicked.connect(self._on_open_file_clicked)
         self.log_table.doubleClicked.connect(self._toggle_row_expansion)
@@ -274,7 +256,7 @@ class LogViewerWidget(QWidget):
             self._check_smart_auto_scroll
         )
 
-    def setup_shortcuts(self):
+    def setup_shortcuts(self) -> None:
         """Set up keyboard shortcuts for common actions."""
         self.open_btn.setShortcut("Ctrl+O")
         self.copy_msg_shortcut = QShortcut(
@@ -313,7 +295,7 @@ class LogViewerWidget(QWidget):
     # Incoming Logs
     # =========================================================================
 
-    def handle_log(self, log_record: Any) -> None:
+    def handle_log(self, log_record: LogInput) -> None:
         """Buffer an incoming log record and schedule a batched UI flush."""
         entry: LogEntry = LogEntry.from_object(log_record)
         self._pending_logs.append(entry)
@@ -347,7 +329,7 @@ class LogViewerWidget(QWidget):
         finally:
             self._updating_view = False
 
-    def _update_status(self):
+    def _update_status(self) -> None:
         """Update the status label with the current number of logs."""
         total = self.table_model.rowCount()
         filtered = self.filter_model.rowCount()
@@ -361,14 +343,15 @@ class LogViewerWidget(QWidget):
     def add_marker(self, label: str = "Marker") -> None:
         """
         Insert a visual separator row into the log stream.
+
         Parameters
         ----------
         label : str, default="Marker"
             Descriptive text label displayed inside the separator row.
         """
-        ts: str = datetime.datetime.now(datetime.timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S.%f"
-        )[:-3]
+        ts: str = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[
+            :-3
+        ]
         entry = LogEntry(
             timestamp=ts,
             level="MARKER",
@@ -382,7 +365,7 @@ class LogViewerWidget(QWidget):
     # =========================================================================
 
     @Slot()
-    def clear_table(self):
+    def clear_table(self) -> None:
         """Clear all log entries from the table and reset metrics."""
         self._flush_timer.stop()
         self._pending_logs.clear()
@@ -391,7 +374,7 @@ class LogViewerWidget(QWidget):
         self._update_status()
 
     @Slot(bool)
-    def set_auto_scroll(self, enabled: bool):
+    def set_auto_scroll(self, enabled: bool) -> None:
         """Enable or disable auto-scrolling to the latest log entry."""
         self._auto_scroll = enabled
         if enabled and self.filter_model.rowCount() > 0:
@@ -428,13 +411,12 @@ class LogViewerWidget(QWidget):
 
     @Slot(str)
     def filter_text(self, text: str) -> None:
+        """Filter the log table based on the provided text or regex pattern."""
         self.filter_model.set_text_filter(text, use_regex=True)
         self._update_status()
 
     @Slot(object)
-    def _on_checked_levels_changed(
-        self, allowed_levels: set[str] | None
-    ) -> None:
+    def _on_checked_levels_changed(self, allowed_levels: set[str] | None) -> None:
         """Update table filter and status label when sidebar checkboxes change."""
         self.filter_model.set_allowed_levels(allowed_levels)
         if allowed_levels is None:
@@ -452,9 +434,7 @@ class LogViewerWidget(QWidget):
         self._filter_timer.start()
 
     @Slot(object)
-    def _on_checked_origins_changed(
-        self, allowed_origins: set[str] | None
-    ) -> None:
+    def _on_checked_origins_changed(self, allowed_origins: set[str] | None) -> None:
         """Update table filter when sidebar origin checkboxes change."""
         self.filter_model.set_allowed_origins(allowed_origins)
         self._update_status()
@@ -468,19 +448,17 @@ class LogViewerWidget(QWidget):
     # Copy logs
     # =========================================================================
 
-    def _create_context_menu(self, pos: Any) -> None:
+    def _create_context_menu(self, pos: QPoint) -> None:
         """
         Display context menu on right-click in the log table view.
 
         Parameters
         ----------
-        pos: Any
-            Mouse position in the viewport
+        pos : QPoint
+            Mouse position in the viewport.
         """
         menu = QMenu(self)
-        has_selection: bool = bool(
-            self.log_table.selectionModel().selectedRows()
-        )
+        has_selection: bool = bool(self.log_table.selectionModel().selectedRows())
 
         copy_msg_action = QAction("Copy Message (s)", self)
         copy_msg_action.setEnabled(has_selection)
@@ -504,26 +482,20 @@ class LogViewerWidget(QWidget):
         menu.addAction(select_all_action)
 
         insert_marker_action = QAction("Insert Marker", self)
-        insert_marker_action.triggered.connect(
-            lambda: self.add_marker("Marker")
-        )
+        insert_marker_action.triggered.connect(lambda: self.add_marker("Marker"))
         menu.addAction(insert_marker_action)
 
         menu.exec(self.log_table.viewport().mapToGlobal(pos))
 
     def _copy_selected_messages(self) -> None:
         """Copy selected message text cells to the clipboard."""
-        selection = self.log_table.selectionModel().selectedRows(
-            LogTableModel.COL_MSG
-        )
+        selection = self.log_table.selectionModel().selectedRows(LogTableModel.COL_MSG)
         if not selection:
             return
 
         lines: list[str] = []
         for index in selection:
-            text = str(
-                self.filter_model.data(index, Qt.ItemDataRole.UserRole) or ""
-            )
+            text = str(self.filter_model.data(index, Qt.ItemDataRole.UserRole) or "")
             lines.append(text)
 
         clipboard: QClipboard = QGuiApplication.clipboard()
@@ -531,9 +503,7 @@ class LogViewerWidget(QWidget):
 
     def _copy_selected_rows(self) -> None:
         """Copy selected rows to clipboard."""
-        selection = self.log_table.selectionModel().selectedRows(
-            LogTableModel.COL_TS
-        )
+        selection = self.log_table.selectionModel().selectedRows(LogTableModel.COL_TS)
         if not selection:
             return
 
@@ -543,8 +513,7 @@ class LogViewerWidget(QWidget):
             for col in range(self.filter_model.columnCount()):
                 cell_index = self.filter_model.index(index.row(), col)
                 text = str(
-                    self.filter_model.data(cell_index, Qt.ItemDataRole.UserRole)
-                    or ""
+                    self.filter_model.data(cell_index, Qt.ItemDataRole.UserRole) or ""
                 )
                 row_data.append(text)
             lines.append("\t".join(row_data))
@@ -602,9 +571,7 @@ class LogViewerWidget(QWidget):
 
     @Slot(QModelIndex)
     def _toggle_row_expansion(self, proxy_index: QModelIndex) -> None:
-        """
-        Toggle a log row between full wrapped/multiline height and single-line summary.
-        """
+        """Toggle a log row between full wrapped/multiline and single-line summary."""
         if not proxy_index.isValid():
             return
 
@@ -624,7 +591,7 @@ class LogViewerWidget(QWidget):
     # File handling
     # =========================================================================
 
-    def _on_open_file_clicked(self):
+    def _on_open_file_clicked(self) -> None:
         """Open a file dialog and start background file loading."""
         file_path, _ = QFileDialog.getOpenFileName(
             self,
@@ -651,17 +618,11 @@ class LogViewerWidget(QWidget):
         self.status_lbl.setText(f"Loading {path_obj.name}...")
         self.open_btn.setEnabled(False)
 
-        self._reader_thread = LogFileReaderThread(
-            path_obj, chunk_size=500, parent=self
-        )
+        self._reader_thread = LogFileReaderThread(path_obj, chunk_size=500, parent=self)
 
         self._reader_thread.chunk_ready.connect(self._on_file_chunk_ready)
-        self._reader_thread.progress_updated.connect(
-            self._on_file_progress_updated
-        )
-        self._reader_thread.finished_reading.connect(
-            self._on_file_read_finished
-        )
+        self._reader_thread.progress_updated.connect(self._on_file_progress_updated)
+        self._reader_thread.finished_reading.connect(self._on_file_read_finished)
         self._reader_thread.error_occurred.connect(self._on_file_read_error)
         self._reader_thread.start()
 
@@ -681,14 +642,10 @@ class LogViewerWidget(QWidget):
             self._updating_view = False
 
     @Slot(int, int)
-    def _on_file_progress_updated(
-        self, lines_read: int, total_bytes: int
-    ) -> None:
+    def _on_file_progress_updated(self, lines_read: int, total_bytes: int) -> None:
         """Update status bar with ongoing file load progress."""
         kb = total_bytes / 1024.0
-        self.status_lbl.setText(
-            f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)"
-        )
+        self.status_lbl.setText(f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)")
 
     @Slot(int)
     def _on_file_read_finished(self, total_entries: int) -> None:
@@ -710,18 +667,14 @@ class LogViewerWidget(QWidget):
         """Disconnect and stop any currently running file reader thread."""
         if self._reader_thread is not None:
             try:
-                self._reader_thread.chunk_ready.disconnect(
-                    self._on_file_chunk_ready
-                )
+                self._reader_thread.chunk_ready.disconnect(self._on_file_chunk_ready)
                 self._reader_thread.progress_updated.disconnect(
                     self._on_file_progress_updated
                 )
                 self._reader_thread.finished_reading.disconnect(
                     self._on_file_read_finished
                 )
-                self._reader_thread.error_occurred.disconnect(
-                    self._on_file_read_error
-                )
+                self._reader_thread.error_occurred.disconnect(self._on_file_read_error)
             except RuntimeError:
                 pass
             if self._reader_thread.isRunning():
@@ -729,7 +682,7 @@ class LogViewerWidget(QWidget):
                 self._reader_thread.wait(2000)
             self._reader_thread = None
 
-    def closeEvent(self, event: Any) -> None:
+    def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure background reader thread is cleanly stopped when widget closes."""
         self._flush_timer.stop()
         self._filter_timer.stop()

@@ -11,9 +11,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import SignalInstance
+
+if TYPE_CHECKING:
+    from .model import LoguruMessage
 
 
 class QtLoguruSink:
@@ -38,19 +41,17 @@ class QtLoguruSink:
         self._target = target
         self._local = threading.local()
 
-    def __call__(self, message: Any) -> None:
+    def __call__(self, message: LoguruMessage) -> None:
         """
         Process and emit the loguru message to the configured target sink.
 
         Parameters
         ----------
-        message : Any
+        message : LoguruMessage
             The standard loguru message object containing a `.record` attribute.
         """
         if not hasattr(message, "record"):
-            raise ValueError(
-                "Expected a loguru message with a 'record' attribute."
-            )
+            raise ValueError("Expected a loguru message with a 'record' attribute.")
 
         if getattr(self._local, "in_emit", False):
             return
@@ -58,10 +59,8 @@ class QtLoguruSink:
         self._local.in_emit = True
 
         try:
-            if hasattr(self._target, "emit") and callable(
-                getattr(self._target, "emit")
-            ):
-                getattr(self._target, "emit")(message)
+            if hasattr(self._target, "emit") and callable(self._target.emit):
+                self._target.emit(message)
             elif callable(self._target):
                 self._target(message)
 
@@ -116,18 +115,16 @@ class QtLogHandler(logging.Handler):
         try:
             # If target is a Qt Signal, it will have an 'emit' method.
             # We duck-type here to support either a Signal or a raw callable.
-            if hasattr(self._target, "emit") and callable(
-                getattr(self._target, "emit")
-            ):
-                getattr(self._target, "emit")(record)
+            if hasattr(self._target, "emit") and callable(self._target.emit):
+                self._target.emit(record)
             elif callable(self._target):
-                self._target(record)  # type: ignore
+                self._target(record)
 
         except RuntimeError:
             # Qt signal source was deleted; ignore silently
             pass
 
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Prevent infinite recursion if the emission target itself
             # attempts to log an error via standard logging.
             self.handleError(record)

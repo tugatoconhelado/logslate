@@ -1,3 +1,5 @@
+"""Simulation worker generating mock production logs for the standalone demo app."""
+
 from __future__ import annotations
 
 import logging
@@ -21,8 +23,7 @@ SAMPLE_EVENTS: list[tuple[str, str]] = [
     ),
     (
         "DEBUG",
-        "Executing query: SELECT id, name, status FROM users WHERE active = 1;"
-        * 10,
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;" * 10,
     ),
     (
         "WARNING",
@@ -30,7 +31,8 @@ SAMPLE_EVENTS: list[tuple[str, str]] = [
     ),
     (
         "ERROR",
-        "Failed to communicate with redis cluster: Connection refused (endpoint=127.0.0.1:6379)",
+        "Failed to communicate with redis cluster: "
+        "Connection refused (endpoint=127.0.0.1:6379)",
     ),
     (
         "INFO",
@@ -74,15 +76,11 @@ SAMPLE_EVENTS: list[tuple[str, str]] = [
 
 
 class _LogSimulationWorker(QObject):
-    """
-    Simulation worker generating mock production logs for the standalone demo app.
-    """
+    """Simulation worker generating mock production logs for the standalone demo app."""
 
     log_signal = Signal(object)
 
-    def __init__(
-        self, parent: QObject | None = None, use_loguru: bool = True
-    ) -> None:
+    def __init__(self, parent: QObject | None = None, use_loguru: bool = True) -> None:
         """
         Initialize the simulation worker.
 
@@ -114,14 +112,10 @@ class _LogSimulationWorker(QObject):
             console_handler = logging.StreamHandler()
             console_handler.setLevel(logging.INFO)
 
-            log_format = logging.Formatter(
-                "%(name)s - %(levelname)s - %(message)s"
-            )
+            log_format = logging.Formatter("%(name)s - %(levelname)s - %(message)s")
             console_handler.setFormatter(log_format)
             # self.logger.addHandler(console_handler)
-            self.logger.info(
-                "This shows on console, but isn't written to errors.log."
-            )
+            self.logger.info("This shows on console, but isn't written to errors.log.")
             self.logger.error(
                 "This output fires on BOTH the console and gets saved to file."
             )
@@ -175,7 +169,8 @@ class _LogSimulationWorker(QObject):
                 except ZeroDivisionError:
                     if self._use_loguru:
                         loguru_logger.exception(
-                            f"Loguru logger: Worker failed while processing {len(local_work_buffer)} bytes",
+                            f"Loguru logger: Worker failed while "
+                            f"processing {len(local_work_buffer)} bytes",
                         )
                     else:
                         self.logger.exception(
@@ -186,7 +181,8 @@ class _LogSimulationWorker(QObject):
         if self._counter % 2 == 0:
             current_bytes, peak_bytes = tracemalloc.get_traced_memory()
             print(
-                f"Python RAM: {current_bytes / (1024 * 1024):.1f} MB (Peak: {peak_bytes / (1024 * 1024):.1f} MB)"
+                f"Python RAM: {current_bytes / (1024 * 1024):.1f} MB "
+                f"(Peak: {peak_bytes / (1024 * 1024):.1f} MB)"
             )
 
         # if self._counter == 100:
