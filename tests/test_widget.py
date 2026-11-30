@@ -40,9 +40,7 @@ class TestLogViewerWidget:
         assert summary["CRITICAL"] == 0
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
-    def test_text_filter_input_updates_table_and_status(
-        self, viewer, sample_entries
-    ):
+    def test_text_filter_input_updates_table_and_status(self, viewer, sample_entries):
         """Test typing in filter_edit filters rows and updates status label."""
         for entry in sample_entries:
             viewer.handle_log(entry)
@@ -57,7 +55,7 @@ class TestLogViewerWidget:
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
     def test_sidebar_checkbox_filters_by_level(self, viewer, sample_entries):
-        """Test unchecking levels in the sidebar filters the table and updates labels."""
+        """Unchecking levels in the sidebar filters the table and updates labels."""
         for entry in sample_entries:
             viewer.handle_log(entry)
 
@@ -76,9 +74,7 @@ class TestLogViewerWidget:
         assert viewer.filter_status_lbl.text() == "Level Filter: All"
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
-    def test_clear_button_resets_table_and_metrics(
-        self, viewer, sample_entries, qtbot
-    ):
+    def test_clear_button_resets_table_and_metrics(self, viewer, sample_entries, qtbot):
         """Test clicking the Clear button clears table rows and resets counters."""
         for entry in sample_entries:
             viewer.handle_log(entry)
@@ -162,10 +158,8 @@ class TestLogViewerWidget:
         assert widget.get_metrics_summary()["TOTAL"] == 10
         assert widget.get_metrics_summary()["INFO"] == 10
 
-    def test_smart_autoscroll_pauses_on_scroll_up_and_resumes_at_bottom(
-        self, viewer
-    ):
-        """Test that scrolling up unchecks auto-scroll and scrolling to bottom re-checks it."""
+    def test_smart_autoscroll_pauses_on_scroll_up_and_resumes_at_bottom(self, viewer):
+        """Scrolling up unchecks auto-scroll and scrolling to bottom re-checks it."""
         viewer.resize(800, 200)
         viewer.show()
         for i in range(50):
@@ -217,7 +211,7 @@ class TestLogViewerWidget:
     def test_export_selected_rows_from_widget(
         self, viewer, sample_entries, tmp_path, monkeypatch
     ):
-        """Test filtering, selecting all visible rows, and exporting via _export_selected_rows."""
+        """Filtering, selecting all visible, exporting via _export_selected_rows."""
         from PySide6.QtWidgets import QFileDialog
 
         for entry in sample_entries:
@@ -236,9 +230,7 @@ class TestLogViewerWidget:
         assert out_file.exists()
         lines = out_file.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
-        assert (
-            viewer.status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
-        )
+        assert viewer.status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
 
     def test_alert_logged_signal_emits_on_error_and_critical(
         self, viewer, sample_entries
@@ -266,9 +258,7 @@ class TestLogViewerWidget:
         assert entry.origin == "session"
         assert "Scan #1" in entry.message
 
-    def test_sidebar_origin_checkbox_filters_by_origin(
-        self, viewer, sample_entries
-    ):
+    def test_sidebar_origin_checkbox_filters_by_origin(self, viewer, sample_entries):
         """Test unchecking an origin in the sidebar filters out that module's logs."""
         for entry in sample_entries:
             viewer.handle_log(entry)

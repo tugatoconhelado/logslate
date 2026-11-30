@@ -83,7 +83,7 @@ class TestQtLogHandler:
         assert received[0].levelname == "ERROR"
 
     def test_recursion_guard_prevents_infinite_loop(self):
-        """Test that logging inside the target callback does not cause infinite recursion."""
+        """Logging inside the target callback does not cause infinite recursion."""
         received: list[logging.LogRecord] = []
         test_logger = logging.getLogger("test_recursion_logger")
         test_logger.setLevel(logging.DEBUG)
@@ -105,7 +105,7 @@ class TestQtLogHandler:
         assert received[0].getMessage() == "Outer log message"
 
     def test_deleted_signal_runtime_error_is_ignored(self):
-        """Test that a RuntimeError from a deleted Qt Signal source is ignored safely."""
+        """RuntimeError from a deleted Qt Signal source is ignored safely."""
 
         def dead_signal_target(_record: logging.LogRecord) -> None:
             raise RuntimeError("Signal source has been deleted")
@@ -166,5 +166,5 @@ class TestQtLoguruSink:
         received: list = []
         sink = QtLoguruSink(target=received.append)
         with pytest.raises(ValueError, match="record"):
-            sink("not a loguru message object")
+            sink("not a loguru message object")  # ty: ignore[invalid-argument-type]
         assert received == []

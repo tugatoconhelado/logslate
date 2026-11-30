@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Nicolás Vera Castillo", email = "nicolas.vera@uc.cl" }]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["loguru>=0.7.3", "pyside6>=6.11.1"]
 
@@ -70,7 +72,7 @@ select = [
 convention = "numpy"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D", "RUF012"]
+"tests/**" = ["D", "RUF012", "ANN"]
 
 [tool.coverage.run]
 source = ["logslate"]

@@ -1,5 +1,5 @@
 """
-__main__.py - Entry point for executing the logslate package as a standalone application.
+Entry point for executing the logslate package as a standalone application.
 
 Usage:
     python -m logslate
@@ -8,10 +8,8 @@ Usage:
 from __future__ import annotations
 
 
-def run_app():
-    """
-    Run the standalone Log Viewer application.
-    """
+def run_app() -> None:
+    """Run the standalone Log Viewer application."""
     import sys
 
     from PySide6.QtWidgets import QApplication

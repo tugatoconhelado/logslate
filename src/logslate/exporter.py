@@ -1,6 +1,4 @@
-"""
-exporter.py - Serialization and file export utilities for LogEntry collections.
-"""
+"""Serialization and file export utilities for LogEntry collections."""
 
 from __future__ import annotations
 
@@ -13,9 +11,7 @@ from .model import LogEntry, LogTableModel
 
 
 class LogExporter:
-    """
-    Stateless utility for exporting LogEntry sequences to .log, .txt, .jsonl, or .csv.
-    """
+    """Utility for exporting LogEntry sequences to .log, .txt, .jsonl, or .csv."""
 
     FILE_DIALOG_FILTER = (
         "Log Files (*.log *.txt);;"
@@ -60,7 +56,10 @@ class LogExporter:
     def format_text_line(entry: LogEntry) -> str:
         """Format a single LogEntry as a standard plain-text log line."""
         if entry.origin:
-            return f"{entry.timestamp} - {entry.origin} - {entry.level} - {entry.message}\n"
+            return (
+                f"{entry.timestamp} - {entry.origin} - "
+                f"{entry.level} - {entry.message}\n"
+            )
         if entry.timestamp:
             return f"{entry.timestamp} - {entry.level} - {entry.message}\n"
         return f"[{entry.level}] {entry.message}\n"

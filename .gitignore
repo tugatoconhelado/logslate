@@ -1,17 +1,29 @@
 release_readiness_review.md
 
-# Python-generated files
+# Python & packaging
 __pycache__/
 *.py[oc]
 build/
 dist/
 wheels/
-*.egg-info
+*.egg-info/
 
 # Virtual environments
-.venv
+.venv/
+venv/
 
-
-*.DS_Store
+# Testing, linting & type-checking caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
-state.md
+.coverage.*
+htmlcov/
+coverage.xml
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
