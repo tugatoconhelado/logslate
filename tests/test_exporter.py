@@ -5,8 +5,8 @@ Unit tests for the LogExporter serialization utility.
 import csv
 import json
 
-from logview.exporter import LogExporter
-from logview.model import LogEntry
+from logslate.exporter import LogExporter
+from logslate.model import LogEntry
 
 
 class TestLogExporter:

@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from logview.exporter import LogExporter
+from logslate.exporter import LogExporter
 
 from .model import LogEntry, LogFilterModel, LogMetricsModel, LogTableModel
 from .reader import LogFileReaderThread

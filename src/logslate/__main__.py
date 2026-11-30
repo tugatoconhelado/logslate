@@ -1,8 +1,8 @@
 """
-__main__.py - Entry point for executing the logview package as a standalone application.
+__main__.py - Entry point for executing the logslate package as a standalone application.
 
 Usage:
-    python -m logview
+    python -m logslate
 """
 
 from __future__ import annotations

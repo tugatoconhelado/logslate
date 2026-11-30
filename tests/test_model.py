@@ -1,16 +1,14 @@
 """
-Unit tests for the logview.model module.
+Unit tests for the logslate.model module.
 """
 
 import logging
 import sys
 
-from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtCore import Qt
 
-from logview.model import (
+from logslate.model import (
     LogEntry,
-    LogFilterModel,
-    LogMetricsModel,
     LogTableModel,
 )
 

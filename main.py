@@ -11,10 +11,10 @@ Usage:
 import sys
 from pathlib import Path
 
-# Ensure 'src' is on sys.path so 'import logview' works without package installation
+# Ensure 'src' is on sys.path so 'import logslate' works without package installation
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from logview.__main__ import run_app
+from logslate.__main__ import run_app
 
 if __name__ == "__main__":
     run_app()

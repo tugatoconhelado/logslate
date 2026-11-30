@@ -64,10 +64,10 @@ You can launch the component as an independent application with a live
 simulation stream:
 
 ```bash
-uv run python -m logview
+uv run python -m logslate
 
 # Execute via module flag
-python -m logview
+python -m logslate
 ```
 
 ### Embedding in a Host PySide6 Application
@@ -77,7 +77,7 @@ import logging
 from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDockWidget, QMainWindow
-from logview import LogViewerWidget, QtLogHandler, QtLoguruSink, LogSeverity
+from logslate import LogViewerWidget, QtLogHandler, QtLoguruSink, LogSeverity
 
 class WorkbenchWindow(QMainWindow):
     def __init__(self):
@@ -114,7 +114,7 @@ class WorkbenchWindow(QMainWindow):
 ### Registering custom levels and file regex patterns
 
 ```python
-from logview import LogSeverity, LogParser
+from logslate import LogSeverity, LogParser
 
 # Register a custom severity level color (Catppuccin palette or hex)
 LogSeverity.register_level("AUDIT", "#cba6f7")

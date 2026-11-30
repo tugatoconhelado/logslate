@@ -8,8 +8,8 @@ import pytest
 from loguru import logger as loguru_logger
 from PySide6.QtCore import QObject, Signal
 
-from logview.handler import QtLogHandler, QtLoguruSink
-from logview.model import LogEntry
+from logslate.handler import QtLogHandler, QtLoguruSink
+from logslate.model import LogEntry
 
 
 class _SignalHelper(QObject):

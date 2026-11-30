@@ -1,8 +1,7 @@
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QGuiApplication
 
-from logview import LogEntry, LogViewerWidget
-from logview.model import LogMetricsModel
+from logslate import LogEntry, LogViewerWidget
 
 
 class TestLogViewerWidget:

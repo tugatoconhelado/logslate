@@ -1,5 +1,5 @@
 """
-logview - A production-ready, highly modular log viewer/navigator PySide6 component.
+logslate - A production-ready, highly modular log viewer/navigator PySide6 component.
 """
 
 from __future__ import annotations

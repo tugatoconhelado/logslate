@@ -1,16 +1,16 @@
 """
-Pytest fixtures common for logview testing.
+Pytest fixtures common for logslate testing.
 """
 
 import pytest
 
-from logview.model import (
+from logslate.model import (
     LogEntry,
     LogFilterModel,
     LogMetricsModel,
     LogTableModel,
 )
-from logview.widget import LogViewerWidget
+from logslate.widget import LogViewerWidget
 
 
 @pytest.fixture
