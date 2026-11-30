@@ -112,13 +112,16 @@ class WorkbenchWindow(QMainWindow):
         self.log_viewer.add_marker("Session #1 Started")
 ```
 
-### Registering custom levels and file regex patterns
+### Customizing severity colors, custom levels, and file regex patterns
 
 ```python
-from logslate import LogSeverity, LogParser
+from logslate import LogColors, LogParser, LogViewerWidget
 
-# Register a custom severity level color (Catppuccin palette or hex)
-LogSeverity.register_level("AUDIT", "#cba6f7")
+# Configure built-in light/dark palettes, partial overrides, or custom levels
+viewer = LogViewerWidget(colors=LogColors(error="#dc2626", extra={"AUDIT": "#cba6f7"}))
+
+# Or push a new palette at runtime (also works as a Qt slot)
+viewer.set_colors(LogColors.light())
 
 # Register a custom log file regex pattern for LogFileReaderThread
 LogParser.register_pattern(

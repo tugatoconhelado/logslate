@@ -6,8 +6,10 @@ import logging
 import sys
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 
 from logslate.model import (
+    LogColors,
     LogEntry,
     LogTableModel,
 )
@@ -461,3 +463,70 @@ class TestLogMetricsModelFixes:
         metrics_model.increment_origin("mod_a", -10)
         assert metrics_model._origin_counts["mod_a"] == 0
         assert metrics_model._origin_counts["ORIGINS"] == 0
+
+
+class TestLogColors:
+    """Unit tests for LogColors palettes and per-model color configuration."""
+
+    def test_dark_and_light_presets_differ_for_standard_levels(self):
+        dark_map, dark_custom = LogColors.dark().to_qcolor_map()
+        light_map, light_custom = LogColors.light().to_qcolor_map()
+
+        assert set(dark_map.keys()) == set(light_map.keys())
+        assert dark_custom is not None and light_custom is not None
+        assert dark_map["INFO"] != light_map["INFO"]
+        assert dark_map["WARNING"] != light_map["WARNING"]
+        assert dark_custom != light_custom
+
+    def test_table_model_dark_light_and_partial_overrides(self, table_model):
+        table_model.add_entry(
+            LogEntry(timestamp="10:00:00", level="INFO", message="Info msg")
+        )
+        table_model.add_entry(
+            LogEntry(timestamp="10:00:01", level="AUDIT", message="Audit msg")
+        )
+        info_idx = table_model.index(0, LogTableModel.COL_MSG)
+        audit_idx = table_model.index(1, LogTableModel.COL_MSG)
+
+        dark_info = table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole)
+        table_model.set_dark_mode(False)
+        light_info = table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole)
+        assert light_info != dark_info
+
+        # Partial LogColors override affects only specified levels and extra
+        table_model.set_colors(
+            LogColors(error="#112233", custom="#445566", extra={"audit": "#778899"})
+        )
+        assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == light_info
+        assert table_model.data(audit_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
+            "#778899"
+        )
+        assert table_model.custom_level_names == frozenset({"AUDIT"})
+
+        # Mapping input also works (including CUSTOM fallback)
+        table_model.set_colors({"info": "#abcdef", "custom": "#123456"})
+        assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
+            "#abcdef"
+        )
+        assert table_model.data(audit_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
+            "#123456"
+        )
+
+        # Reset restores active built-in light palette
+        table_model.reset_colors()
+        assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == light_info
+        assert table_model.custom_level_names == frozenset()
+
+    def test_metrics_model_set_colors_does_not_emit_checked_signal(self, metrics_model):
+        emissions: list[set[str] | None] = []
+        metrics_model.checked_levels_changed.connect(emissions.append)
+
+        metrics_model.set_colors(LogColors(info="#224466", extra={"AUDIT": "#778899"}))
+        metrics_model.set_dark_mode(False)
+        metrics_model.reset_colors()
+
+        assert emissions == []
+        info_item, count_item = metrics_model._metrics_items["INFO"]
+        light_map, _ = LogColors.light().to_qcolor_map()
+        assert info_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
+        assert count_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]

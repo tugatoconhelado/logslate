@@ -5,6 +5,7 @@ from __future__ import annotations
 from .exporter import LogExporter
 from .handler import QtLogHandler, QtLoguruSink
 from .model import (
+    LogColors,
     LogEntry,
     LogFilterModel,
     LogMetricsModel,
@@ -15,6 +16,7 @@ from .reader import LogFileReaderThread, LogParser
 from .widget import LogViewerWidget
 
 __all__ = [
+    "LogColors",
     "LogEntry",
     "LogExporter",
     "LogFileReaderThread",
