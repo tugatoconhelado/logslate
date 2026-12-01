@@ -4,13 +4,13 @@ Pytest fixtures common for logslate testing.
 
 import pytest
 
-from logslate.model import (
-    LogEntry,
+from logslate.models import (
     LogFilterModel,
     LogMetricsModel,
     LogTableModel,
 )
-from logslate.widget import LogViewerWidget
+from logslate.types import LogEntry
+from logslate.ui import LogViewerWidget
 
 
 @pytest.fixture

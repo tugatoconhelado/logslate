@@ -8,8 +8,8 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from logslate.__main__ import parse_args, run_app
-from logslate.model import LogEntry, LogInput
-from logslate.widget import LogViewerWidget
+from logslate.types import LogEntry, LogInput
+from logslate.ui import LogViewerWidget
 from logslate.worker import _LogSimulationWorker
 
 

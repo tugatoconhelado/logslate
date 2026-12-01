@@ -21,7 +21,7 @@ from typing import ClassVar
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .model import LogEntry, LogSeverity
+from .types import LogEntry, LogSeverity
 
 _TIMESTAMP_PATTERN = (
     r"(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}"

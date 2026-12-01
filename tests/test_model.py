@@ -1,5 +1,5 @@
 """
-Unit tests for the logslate.model module.
+Unit tests for the logslate.models module.
 """
 
 import logging
@@ -8,11 +8,9 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
-from logslate.model import (
-    LogColors,
-    LogEntry,
-    LogTableModel,
-)
+from logslate.models import LogTableModel
+from logslate.theme import LogColors
+from logslate.types import LogEntry
 
 
 class TestLogEntry:

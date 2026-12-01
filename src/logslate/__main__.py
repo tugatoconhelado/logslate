@@ -101,8 +101,8 @@ def run_app(argv: Sequence[str] | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
-    from .model import LogColors
-    from .widget import LogViewerWidget
+    from .theme import LogColors
+    from .ui import LogViewerWidget
 
     match args.theme:
         case "dark":

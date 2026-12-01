@@ -1,0 +1,147 @@
+"""Qt proxy model filtering log entries by level, origin, and text/regex."""
+
+from __future__ import annotations
+
+import re
+
+from PySide6.QtCore import (
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QSortFilterProxyModel,
+)
+
+from ..types import LogSeverity
+from .table import LogTableModel
+
+
+class LogFilterModel(QSortFilterProxyModel):
+    """Filter model for log entries, supporting regex and level/origin filtering."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._text_filter: str = ""
+        self._use_regex: bool = True
+        self._allowed_levels: set[str] | None = None
+        self._allowed_origins: set[str] | None = None
+        self._compiled_regex: re.Pattern[str] | None = None
+
+    def set_text_filter(self, text: str, use_regex: bool = True) -> None:
+        """
+        Update the filter text or regex pattern and invalidate current filter.
+
+        Parameters
+        ----------
+        text : str
+            Text string or regular expression pattern.
+        use_regex : bool, default=True
+            Whether to treat text as a regular expression.
+        """
+        if self._text_filter == text and self._use_regex == use_regex:
+            return  # No change
+
+        self._text_filter: str = text
+        self._use_regex: bool = use_regex
+
+        if not text:
+            self._compiled_regex = None
+
+        elif use_regex:
+            try:
+                self._compiled_regex = re.compile(text, re.IGNORECASE)
+            except re.error:
+                # Fallback to literal match if regex is incomplete or invalid
+                self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
+        else:
+            self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
+
+        self.invalidate()
+
+    def set_allowed_levels(self, levels: set[str] | None) -> None:
+        """
+        Filter rows to only the specified severity levels.
+
+        Level names are normalized via ``LogSeverity.normalize`` so lowercase
+        or alias inputs (e.g., ``{"info", "warn"}``) match consistently.
+
+        Parameters
+        ----------
+        levels : set[str] | None
+            Allowed severity names, or ``None`` to show all levels.
+        """
+        normalized = (
+            {LogSeverity.normalize(lvl) for lvl in levels}
+            if levels is not None
+            else None
+        )
+        if self._allowed_levels == normalized:
+            return
+        self._allowed_levels = normalized
+        self.invalidate()
+
+    def set_level_filter(self, level: str | None) -> None:
+        """Single-level convenience filter (kept for backwards compatibility)."""
+        if not level or level.upper() == "TOTAL":
+            self.set_allowed_levels(None)
+        else:
+            self.set_allowed_levels({level.upper()})
+
+    def set_allowed_origins(self, origins: set[str] | None) -> None:
+        """Filter rows to only the specified set of origins (or None to show all)."""
+        if self._allowed_origins == origins:
+            return
+        self._allowed_origins = set(origins) if origins is not None else None
+        self.invalidate()
+
+    def filterAcceptsRow(
+        self,
+        source_row: int,
+        source_parent: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        """
+        Evaluate severity level, module origin, and regex filter for a source row.
+
+        Parameters
+        ----------
+        source_row : int
+            Source model row index.
+        source_parent : QModelIndex
+            Source model parent index.
+
+        Returns
+        -------
+        bool
+            True if row satisfies severity and text filter, False otherwise.
+        """
+        model = self.sourceModel()
+        if not model:
+            return True
+
+        if not isinstance(model, LogTableModel):
+            return True  # Fallback for unexpected source model types
+
+        entry = model.get_entry(source_row)
+        if entry is None:
+            return False
+
+        if self._allowed_levels is not None and entry.level not in self._allowed_levels:
+            return False
+
+        if self._allowed_origins is not None:
+            orig = entry.origin.strip() if entry.origin else "(default)"
+            if orig not in self._allowed_origins:
+                return False
+
+        if not self._text_filter:
+            return True
+
+        rx = self._compiled_regex
+        if rx is None:
+            return True
+
+        return bool(
+            rx.search(entry.message)
+            or rx.search(entry.origin)
+            or rx.search(entry.timestamp)
+            or rx.search(entry.level)
+        )

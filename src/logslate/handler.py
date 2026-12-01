@@ -21,10 +21,10 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import SignalInstance
 
-from .model import LogEntry
+from .types import LogEntry
 
 if TYPE_CHECKING:
-    from .model import LoguruMessage
+    from .types import LoguruMessage
 
 
 class QtLoguruSink:
