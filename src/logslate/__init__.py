@@ -6,16 +6,11 @@ from importlib.metadata import PackageNotFoundError, version
 
 from .exporter import LogExporter
 from .handler import QtLogHandler, QtLoguruSink
-from .model import (
-    LogColors,
-    LogEntry,
-    LogFilterModel,
-    LogMetricsModel,
-    LogSeverity,
-    LogTableModel,
-)
+from .models import LogFilterModel, LogMetricsModel, LogTableModel
 from .reader import LogFileReaderThread, LogParser
-from .widget import LogViewerWidget
+from .theme import LogColors
+from .types import LogEntry, LogSeverity
+from .ui import LogViewerWidget
 
 try:
     __version__ = version("logslate")

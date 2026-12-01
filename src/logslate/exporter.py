@@ -7,7 +7,8 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from .model import LogEntry, LogTableModel
+from .models import LogTableModel
+from .types import LogEntry
 
 
 class LogExporter:

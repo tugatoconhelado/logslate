@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from logslate.model import LogEntry
 from logslate.reader import LogFileReaderThread, LogParser
+from logslate.types import LogEntry
 
 
 @pytest.fixture(autouse=True)

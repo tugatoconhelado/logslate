@@ -45,16 +45,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import LogExporter
-from .model import (
-    ColorInput,
-    LogEntry,
-    LogFilterModel,
-    LogInput,
-    LogMetricsModel,
-    LogTableModel,
-)
-from .reader import LogFileReaderThread
+from ..exporter import LogExporter
+from ..models import LogFilterModel, LogMetricsModel, LogTableModel
+from ..reader import LogFileReaderThread
+from ..theme import ColorInput
+from ..types import LogEntry, LogInput
 
 __all__ = ["LogViewerWidget"]
 

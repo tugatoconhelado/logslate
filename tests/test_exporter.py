@@ -6,7 +6,7 @@ import csv
 import json
 
 from logslate.exporter import LogExporter
-from logslate.model import LogEntry
+from logslate.types import LogEntry
 
 
 class TestLogExporter:
