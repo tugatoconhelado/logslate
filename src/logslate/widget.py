@@ -926,17 +926,3 @@ class LogViewerWidget(QWidget):
         """Ensure timers and background threads stop when the widget closes."""
         self.shutdown()
         super().closeEvent(event)
-
-
-if __name__ == "__main__":
-    import sys
-
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication(sys.argv)
-
-    window = LogViewerWidget()
-    window.resize(1000, 600)
-    window.show()
-
-    sys.exit(app.exec())

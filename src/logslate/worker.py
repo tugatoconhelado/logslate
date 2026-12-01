@@ -1,29 +1,33 @@
-"""Simulation worker generating mock production logs for the standalone demo app."""
+"""Simulation worker generating sample log events for ``logslate --demo``."""
 
 from __future__ import annotations
 
 import logging
 import random
-import tracemalloc
 
-from loguru import logger as loguru_logger
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from .handler import QtLogHandler, QtLoguruSink
 
-# Example log pool
+try:
+    from loguru import logger as _loguru_logger
+except ImportError:  # pragma: no cover - exercised when optional loguru is absent
+    _loguru_logger = None
+
+# Realistic sample log events spanning all built-in levels, a custom level,
+# and a multi-line traceback.
 SAMPLE_EVENTS: list[tuple[str, str]] = [
     (
         "INFO",
-        "Database pool initialized successfully (max_connections=50)" * 10,
+        "Database pool initialized successfully (max_connections=50)",
     ),
     (
         "INFO",
-        "HTTP GET /api/v1/metrics - 200 OK - 14.2ms" * 10,
+        "HTTP GET /api/v1/metrics - 200 OK - 14.2ms",
     ),
     (
         "DEBUG",
-        "Executing query: SELECT id, name, status FROM users WHERE active = 1;" * 10,
+        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
     ),
     (
         "WARNING",
@@ -48,143 +52,139 @@ SAMPLE_EVENTS: list[tuple[str, str]] = [
     ),
     (
         "SUCCESS",
-        "User authentication successful (user_id=10492, role=admin)",
+        "Nightly snapshot uploaded to object storage (duration=3.4s)",
     ),
     (
         "TRACE",
-        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
+        "Acquired connection #12 from pool in 0.18ms",
     ),
     (
-        "QUEST",
-        "Executing query: SELECT id, name, status FROM users WHERE active = 1;",
+        "AUDIT",
+        "Role permissions updated for user_id=10492 by operator=admin",
     ),
     (
         "CRITICAL",
-        "FATAL: Database replication lag exceeded critical threshold (delta=45s)!",
+        "Database replication lag exceeded critical threshold (delta=45s)!",
     ),
     (
         "ERROR",
         (
-            "Unhandled exception in celery task 'email.send_notification':\n"
+            "Unhandled exception in task 'email.send_notification':\n"
             "Traceback (most recent call last):\n"
-            "  File 'tasks/email.py', line 45, in send_notification\n"
+            '  File "tasks/email.py", line 45, in send_notification\n'
             "    smtp_client.sendmail(sender, recipients, body)\n"
             "TimeoutError: Connection timed out to smtp.service.local"
         ),
     ),
 ]
 
+_CUSTOM_LEVEL_NUMBERS: dict[str, int] = {
+    "TRACE": 5,
+    "AUDIT": 22,
+    "SUCCESS": 25,
+}
+
 
 class _LogSimulationWorker(QObject):
-    """Simulation worker generating mock production logs for the standalone demo app."""
+    """
+    Simulation worker generating periodic sample logs for ``logslate --demo``.
+
+    Uses ``loguru`` when installed and requested, or falls back cleanly to an
+    isolated standard-library ``logging.Logger`` when ``loguru`` is unavailable.
+
+    Attributes
+    ----------
+    log_signal : Signal(object)
+        Emits each generated log record or Loguru message to the connected UI.
+    """
 
     log_signal = Signal(object)
 
-    def __init__(self, parent: QObject | None = None, use_loguru: bool = True) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        use_loguru: bool | None = None,
+    ) -> None:
         """
         Initialize the simulation worker.
 
         Parameters
         ----------
         parent : QObject | None, optional
-            Parent QObject, by default None.
+            Optional Qt parent object.
+        use_loguru : bool | None, optional
+            Force Loguru (``True``) or stdlib ``logging`` (``False``). When
+            ``None`` (default), uses Loguru if installed and falls back to
+            stdlib ``logging`` otherwise.
         """
         super().__init__(parent)
-        self._use_loguru: bool = use_loguru
-        self._timer: QTimer | None = None
-        self._counter: int = 0
-
-        tracemalloc.start()
-
-        if self._use_loguru:
-            loguru_logger.remove()
-            try:
-                loguru_logger.level("QUEST", no=8)
-            except TypeError:
-                pass
-            loguru_logger.add(QtLoguruSink(self.log_signal), level=1)
+        if use_loguru is None:
+            self._use_loguru = _loguru_logger is not None
         else:
-            self.qt_handler = QtLogHandler(self.log_signal)
-            self.logger = logging.getLogger(__name__)
-            self.logger.setLevel(1)
-            self.logger.addHandler(self.qt_handler)
+            self._use_loguru = bool(use_loguru) and _loguru_logger is not None
 
-            console_handler = logging.StreamHandler()
-            console_handler.setLevel(logging.INFO)
+        self._timer: QTimer | None = None
+        self._sink_id: int | None = None
+        self._qt_handler: QtLogHandler | None = None
+        self._logger: logging.Logger | None = None
 
-            log_format = logging.Formatter("%(name)s - %(levelname)s - %(message)s")
-            console_handler.setFormatter(log_format)
-            # self.logger.addHandler(console_handler)
-            self.logger.info("This shows on console, but isn't written to errors.log.")
-            self.logger.error(
-                "This output fires on BOTH the console and gets saved to file."
+        if self._use_loguru and _loguru_logger is not None:
+            try:
+                _loguru_logger.level("AUDIT", no=_CUSTOM_LEVEL_NUMBERS["AUDIT"])
+            except ValueError:
+                pass
+            self._sink_id = _loguru_logger.add(
+                QtLoguruSink(self.log_signal),
+                level=1,
             )
-
-            logging.addLevelName(5, "TRACE")
-            logging.addLevelName(25, "SUCCESS")
-            logging.addLevelName(8, "QUEST")
+        else:
+            for name, level_no in _CUSTOM_LEVEL_NUMBERS.items():
+                logging.addLevelName(level_no, name)
+            self._qt_handler = QtLogHandler(self.log_signal)
+            self._logger = logging.getLogger("logslate.demo")
+            self._logger.setLevel(1)
+            self._logger.propagate = False
+            self._logger.addHandler(self._qt_handler)
 
     def start_simulation(self, interval_ms: int = 400) -> None:
         """
-        Start generating simulation log events on a timer.
+        Start emitting sample log events on a repeating ``QTimer``.
 
         Parameters
         ----------
         interval_ms : int, default=400
-            Interval in milliseconds between generated logs.
+            Interval in milliseconds between generated log entries.
         """
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._get_random_log)
+        if self._timer is None:
+            self._timer = QTimer(self)
+            self._timer.timeout.connect(self._emit_random_log)
         self._timer.start(interval_ms)
 
+    @Slot()
     def stop_simulation(self) -> None:
-        """Stop the simulation timer."""
-        if self._timer:
+        """Stop the simulation timer and detach any registered handler or sink."""
+        if self._timer is not None:
             self._timer.stop()
 
-    def _get_random_log(self) -> None:
-        """Generate a random log record dict for simulation purposes."""
-        aliases = {
-            "TRACE": 5,
-            "QUEST": 8,
-            "SUCCESS": 25,
-        }
-        for _ in range(1):
-            self._counter += 1
-            level, msg = random.choice(SAMPLE_EVENTS)
+        if self._sink_id is not None and _loguru_logger is not None:
+            try:
+                _loguru_logger.remove(self._sink_id)
+            except ValueError:
+                pass
+            self._sink_id = None
 
-            if self._use_loguru:
-                loguru_logger.log(level, msg)
-            else:
-                if level in aliases:
-                    self.logger.log(aliases[level], msg)
-                else:
-                    self.logger.log(getattr(logging, level, 10), msg)
+        if self._logger is not None and self._qt_handler is not None:
+            self._logger.removeHandler(self._qt_handler)
+            self._qt_handler = None
 
-            error_chance = 20
-            if random.randint(1, 100) <= error_chance:
-                local_work_buffer = bytearray(1_024 * 1_024)  # 1 MB
-                try:
-                    _ = 1 / 0
-                except ZeroDivisionError:
-                    if self._use_loguru:
-                        loguru_logger.exception(
-                            f"Loguru logger: Worker failed while "
-                            f"processing {len(local_work_buffer)} bytes",
-                        )
-                    else:
-                        self.logger.exception(
-                            "Standard logging: Worker failed while processing %d bytes",
-                            len(local_work_buffer),
-                        )
+    @Slot()
+    def _emit_random_log(self) -> None:
+        """Emit one randomly selected sample event through the configured backend."""
+        level, msg = random.choice(SAMPLE_EVENTS)
 
-        if self._counter % 2 == 0:
-            current_bytes, peak_bytes = tracemalloc.get_traced_memory()
-            print(
-                f"Python RAM: {current_bytes / (1024 * 1024):.1f} MB "
-                f"(Peak: {peak_bytes / (1024 * 1024):.1f} MB)"
-            )
-
-        # if self._counter == 100:
-        #     self.logger.info("Simulation reached 100 log events, stopping.")
-        #     self.stop_simulation()
+        if self._use_loguru and _loguru_logger is not None:
+            _loguru_logger.log(level, msg)
+        elif self._logger is not None:
+            level_no = _CUSTOM_LEVEL_NUMBERS.get(level, getattr(logging, level, 20))
+            self._logger.log(level_no, msg)
