@@ -464,6 +464,43 @@ class TestLogMetricsModelFixes:
         assert metrics_model._origin_counts["mod_a"] == 0
         assert metrics_model._origin_counts["ORIGINS"] == 0
 
+    def test_clear_metrics_prunes_dynamic_rows_and_resets_origin_filter(
+        self, metrics_model
+    ):
+        """clear_metrics removes stale custom levels and origins from sidebar tree."""
+        metrics_model.increment("INFO", 2)
+        metrics_model.increment("AUDIT", 3)
+        metrics_model.increment_origin("svc_a", 2)
+        metrics_model.increment_origin("svc_b", 3)
+
+        assert metrics_model.set_origin_checked("svc_a", False) is True
+        assert metrics_model.get_checked_origins() == {"svc_b"}
+
+        origin_signals: list[set[str] | None] = []
+        metrics_model.checked_origins_changed.connect(origin_signals.append)
+
+        metrics_model.clear_metrics()
+
+        assert "AUDIT" not in metrics_model._metrics_items
+        assert "AUDIT" not in metrics_model._counts
+        assert set(metrics_model._origin_items.keys()) == {"ORIGINS"}
+        assert set(metrics_model._origin_counts.keys()) == {"ORIGINS"}
+        assert metrics_model.get_count("TOTAL") == 0
+        assert metrics_model.get_checked_origins() is None
+        assert origin_signals == [None]
+
+    def test_set_level_and_origin_checked_public_helpers(self, metrics_model):
+        """Public checkbox helpers toggle existing rows and return False for missing."""
+        metrics_model.increment_origin("auth_service", 1)
+        assert metrics_model.set_level_checked("info", False) is True
+        assert metrics_model.set_level_checked("NONEXISTENT", False) is False
+        checked = metrics_model.get_checked_levels()
+        assert checked is not None and "INFO" not in checked
+
+        assert metrics_model.set_origin_checked("auth_service", False) is True
+        assert metrics_model.set_origin_checked("missing_mod", False) is False
+        assert metrics_model.get_checked_origins() == set()
+
 
 class TestLogColors:
     """Unit tests for LogColors palettes and per-model color configuration."""

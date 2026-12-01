@@ -435,6 +435,18 @@ class LogViewerWidget(QWidget):
         if not self._flush_timer.isActive():
             self._flush_timer.start()
 
+    def _ingest_batch(self, batch: list[LogEntry]) -> None:
+        """Insert a batch into the table and keep sidebar metrics synced."""
+        evicted: list[LogEntry] = self.table_model.add_entries(batch)
+        if len(batch) >= self.table_model.max_entries:
+            kept = batch[-self.table_model.max_entries :]
+            self.metrics_model.clear_metrics()
+            self.metrics_model.increment_batch(kept)
+        else:
+            self.metrics_model.increment_batch(batch)
+            if evicted:
+                self.metrics_model.decrement_batch(evicted)
+
     @Slot()
     def flush_pending_logs(self) -> None:
         """Flush all buffered incoming logs to the table and metrics models."""
@@ -447,10 +459,7 @@ class LogViewerWidget(QWidget):
         self._updating_view = True
 
         try:
-            evicted: list[LogEntry] = self.table_model.add_entries(batch)
-            self.metrics_model.increment_batch(batch)
-            if evicted:
-                self.metrics_model.decrement_batch(evicted)
+            self._ingest_batch(batch)
 
             self._update_status()
             for entry in batch:
@@ -547,19 +556,76 @@ class LogViewerWidget(QWidget):
     def filter_text(self, text: str) -> None:
         """Filter the log table based on the provided text or regex pattern."""
         self.filter_model.set_text_filter(text, use_regex=True)
+        self._update_filter_status()
         self._update_status()
+
+    def set_level_checked(self, level: str, checked: bool) -> bool:
+        """
+        Check or uncheck a severity level in the sidebar filter tree.
+
+        Parameters
+        ----------
+        level : str
+            Severity level name (e.g., ``"INFO"``, ``"ERROR"``, ``"TOTAL"``).
+        checked : bool
+            ``True`` to include this level, ``False`` to filter it out.
+
+        Returns
+        -------
+        bool
+            ``True`` if the level row exists and was updated, ``False`` otherwise.
+        """
+        return self.metrics_model.set_level_checked(level, checked)
+
+    def set_origin_checked(self, origin: str, checked: bool) -> bool:
+        """
+        Check or uncheck a logger/module origin in the sidebar filter tree.
+
+        Parameters
+        ----------
+        origin : str
+            Origin name (empty string for ``"(default)"``) or ``"ORIGINS"``.
+        checked : bool
+            ``True`` to include this origin, ``False`` to filter it out.
+
+        Returns
+        -------
+        bool
+            ``True`` if the origin row exists and was updated, ``False`` otherwise.
+        """
+        return self.metrics_model.set_origin_checked(origin, checked)
+
+    def _update_filter_status(self) -> None:
+        """Update the filter status label for active level, origin, and text filters."""
+        allowed_levels = self.filter_model._allowed_levels
+        if allowed_levels is None:
+            level_part = "Level Filter: All"
+        elif not allowed_levels:
+            level_part = "Level Filter: None"
+        else:
+            sorted_lvls = ", ".join(sorted(allowed_levels))
+            level_part = f"Level Filter: {sorted_lvls}"
+
+        parts = [level_part]
+
+        allowed_origins = self.filter_model._allowed_origins
+        if allowed_origins is not None:
+            if not allowed_origins:
+                parts.append("Origins: None")
+            else:
+                parts.append(f"Origins: {len(allowed_origins)} selected")
+
+        text_filter = self.filter_model._text_filter
+        if text_filter:
+            parts.append(f"Text: '{text_filter}'")
+
+        self.filter_status_lbl.setText(" | ".join(parts))
 
     @Slot(object)
     def _on_checked_levels_changed(self, allowed_levels: set[str] | None) -> None:
         """Update table filter and status label when sidebar checkboxes change."""
         self.filter_model.set_allowed_levels(allowed_levels)
-        if allowed_levels is None:
-            self.filter_status_lbl.setText("Level Filter: All")
-        elif not allowed_levels:
-            self.filter_status_lbl.setText("Level Filter: None")
-        else:
-            sorted_lvls = ", ".join(sorted(allowed_levels))
-            self.filter_status_lbl.setText(f"Level Filter: {sorted_lvls}")
+        self._update_filter_status()
         self._update_status()
 
     @Slot(str)
@@ -569,8 +635,9 @@ class LogViewerWidget(QWidget):
 
     @Slot(object)
     def _on_checked_origins_changed(self, allowed_origins: set[str] | None) -> None:
-        """Update table filter when sidebar origin checkboxes change."""
+        """Update table filter and status label when sidebar origin checkboxes edit."""
         self.filter_model.set_allowed_origins(allowed_origins)
+        self._update_filter_status()
         self._update_status()
 
     @Slot()
@@ -608,6 +675,11 @@ class LogViewerWidget(QWidget):
         export_action.setEnabled(has_selection)
         export_action.triggered.connect(self._export_selected_rows)
         menu.addAction(export_action)
+
+        export_visible_action = QAction("Export All Visible...", self)
+        export_visible_action.setEnabled(self.filter_model.rowCount() > 0)
+        export_visible_action.triggered.connect(self._export_visible_rows)
+        menu.addAction(export_visible_action)
 
         menu.addSeparator()
 
@@ -671,6 +743,63 @@ class LogViewerWidget(QWidget):
             Dictionary mapping severity name to integer count.
         """
         return self.metrics_model.get_all_counts()
+
+    def export_logs(self, file_path: str | Path, *, visible_only: bool = True) -> int:
+        """
+        Export log entries to ``file_path`` (``.log``, ``.txt``, ``.jsonl``, ``.csv``).
+
+        Parameters
+        ----------
+        file_path : str | Path
+            Destination file path whose suffix determines the export format.
+        visible_only : bool, default=True
+            When ``True``, export only rows currently passing the active
+            filters. When ``False``, export all entries in the table buffer.
+
+        Returns
+        -------
+        int
+            Number of entries written to disk.
+        """
+        if visible_only:
+            visible_entries: list[LogEntry] = []
+            for proxy_row in range(self.filter_model.rowCount()):
+                proxy_idx = self.filter_model.index(proxy_row, 0)
+                source_row = self.filter_model.mapToSource(proxy_idx).row()
+                entry = self.table_model.get_entry(source_row)
+                if entry is not None:
+                    visible_entries.append(entry)
+            entries = visible_entries
+        else:
+            entries = self.table_model.get_all_entries()
+
+        return LogExporter.export(entries, file_path)
+
+    @Slot()
+    def _export_visible_rows(self) -> None:
+        """Open a Save File dialog and export all currently visible rows."""
+        if self.filter_model.rowCount() == 0:
+            return
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Visible Logs",
+            str(Path.home() / "exported_logs.log"),
+            LogExporter.FILE_DIALOG_FILTER,
+        )
+        if not file_path:
+            return
+
+        try:
+            count = self.export_logs(file_path, visible_only=True)
+            self.status_lbl.setText(
+                f"Exported {count:,} log(s) to {Path(file_path).name}"
+            )
+        except OSError as exc:
+            err_msg = f"Failed to export logs: {exc}"
+            self.status_lbl.setText(err_msg)
+            if self.isVisible():
+                QMessageBox.warning(self, "Export Error", err_msg)
 
     @Slot()
     def _export_selected_rows(self) -> None:
@@ -804,7 +933,9 @@ class LogViewerWidget(QWidget):
         if file_path:
             self.load_log_file(file_path)
 
-    def load_log_file(self, file_path: str | Path) -> None:
+    def load_log_file(
+        self, file_path: str | Path, *, clear_existing: bool = False
+    ) -> None:
         """
         Asynchronously load and parse a log file in a background thread.
 
@@ -816,6 +947,10 @@ class LogViewerWidget(QWidget):
         ----------
         file_path : str | Path
             Path to the ``.log``, ``.txt``, or ``.jsonl`` file to load.
+        clear_existing : bool, default=False
+            When ``True``, clear existing table entries and sidebar metrics
+            before loading the new file. When ``False`` (default), append
+            entries to the existing table.
         """
         path_obj = Path(file_path)
         if not path_obj.exists():
@@ -830,8 +965,11 @@ class LogViewerWidget(QWidget):
             self.file_load_error.emit(msg)
             return
 
-        # Cancel any currently running reader thread
-        self._stop_reader_thread()
+        # Cancel any currently running reader thread (and optionally clear table)
+        if clear_existing:
+            self.clear_table()
+        else:
+            self._stop_reader_thread()
 
         self.file_load_started.emit(str(path_obj))
         self.status_lbl.setText(f"Loading {path_obj.name}...")
@@ -856,10 +994,7 @@ class LogViewerWidget(QWidget):
         """Handle incoming batch of parsed LogEntry items from the reader thread."""
         self._updating_view = True
         try:
-            evicted: list[LogEntry] = self.table_model.add_entries(entries)
-            self.metrics_model.increment_batch(entries)
-            if evicted:
-                self.metrics_model.decrement_batch(evicted)
+            self._ingest_batch(entries)
             self._update_status()
             if self._auto_scroll:
                 self.log_table.scrollToBottom()

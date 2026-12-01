@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import pytest
@@ -126,9 +125,8 @@ class TestLogSimulationWorker:
             worker.start_simulation(interval_ms=10_000)
             worker._emit_random_log()
             assert len(received) == 1
-            assert isinstance(received[0], logging.LogRecord)
-            entry = LogEntry.from_object(received[0])
-            assert entry.message != ""
+            assert isinstance(received[0], LogEntry)
+            assert received[0].message != ""
             assert worker._logger is not None
             assert worker._logger.propagate is False
         finally:

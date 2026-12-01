@@ -520,3 +520,84 @@ class TestLogViewerWidget:
             viewer.table_model.data(idx, Qt.ItemDataRole.ForegroundRole)
             == (dark_map["INFO"])
         )
+
+    def test_load_log_file_appends_by_default_and_clears_when_requested(
+        self, viewer, tmp_path, qtbot
+    ):
+        """load_log_file appends by default and replaces when clear_existing=True."""
+        file_a = tmp_path / "a.log"
+        file_b = tmp_path / "b.log"
+        file_a.write_text("2024-06-01 10:00:00 - INFO - From A\n", encoding="utf-8")
+        file_b.write_text("2024-06-01 10:00:01 - ERROR - From B\n", encoding="utf-8")
+
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000):
+            viewer.load_log_file(file_a)
+        assert viewer.table_model.rowCount() == 1
+
+        # Default clear_existing=False appends file_b
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000):
+            viewer.load_log_file(file_b)
+        assert viewer.table_model.rowCount() == 2
+
+        # clear_existing=True replaces existing entries and metrics
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000):
+            viewer.load_log_file(file_b, clear_existing=True)
+        assert viewer.table_model.rowCount() == 1
+        assert viewer.get_metrics_summary()["TOTAL"] == 1
+        assert viewer.get_metrics_summary()["ERROR"] == 1
+
+    def test_large_batch_eviction_leaves_no_ghost_zero_count_rows(self, qtbot):
+        """Flushing more than max_entries at once does not create ghost 0-count rows."""
+        widget = LogViewerWidget(max_entries=10)
+        qtbot.addWidget(widget)
+
+        # First 5 entries have custom level GHOST and origin ghost_mod; last 10 are INFO
+        for i in range(5):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:00",
+                    level="GHOST",
+                    origin="ghost_mod",
+                    message=f"Evicted {i}",
+                )
+            )
+        for i in range(10):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:01",
+                    level="INFO",
+                    origin="live_mod",
+                    message=f"Kept {i}",
+                )
+            )
+        widget.flush_pending_logs()
+
+        assert widget.table_model.rowCount() == 10
+        assert "GHOST" not in widget.metrics_model._metrics_items
+        assert "ghost_mod" not in widget.metrics_model._origin_items
+        assert widget.metrics_model._origin_counts["live_mod"] == 10
+
+    def test_filter_status_label_and_public_checkbox_and_export_helpers(
+        self, viewer, sample_entries, tmp_path
+    ):
+        """Test filter_status_lbl updates for origin/text and export_logs helper."""
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        assert viewer.set_level_checked("INFO", False) is True
+        assert viewer.set_origin_checked("redis_client", False) is True
+        viewer.filter_text("memory")
+
+        status_text = viewer.filter_status_lbl.text()
+        assert "Origins:" in status_text
+        assert "Text: 'memory'" in status_text
+
+        visible_out = tmp_path / "visible.jsonl"
+        all_out = tmp_path / "all.jsonl"
+        assert viewer.export_logs(visible_out, visible_only=True) == 1
+        assert viewer.export_logs(all_out, visible_only=False) == len(sample_entries)
+        assert len(visible_out.read_text(encoding="utf-8").splitlines()) == 1
+        assert len(all_out.read_text(encoding="utf-8").splitlines()) == len(
+            sample_entries
+        )
