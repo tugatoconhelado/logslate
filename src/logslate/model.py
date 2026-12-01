@@ -475,6 +475,11 @@ class LogTableModel(QAbstractTableModel):
         self._bold_font.setBold(True)
 
     @property
+    def max_entries(self) -> int:
+        """Return the ring-buffer capacity of the table model."""
+        return self._max_entries
+
+    @property
     def custom_level_names(self) -> frozenset[str]:
         """Return custom (non-standard) level names defined in color overrides."""
         if not self._color_overrides:
@@ -1196,17 +1201,127 @@ class LogMetricsModel(QStandardItemModel):
         self._origin_items["ORIGINS"][1].setText(str(self._origin_counts["ORIGINS"]))
 
     def clear_metrics(self) -> None:
-        """Reset all metrics to zero."""
-        for lvl in self._counts:
-            self._counts[lvl] = 0
-        for _, count_item in self._metrics_items.values():
-            count_item.setText("0")
+        """
+        Reset all counts to zero and prune dynamic custom-level and origin rows.
 
-        for orig in self._origin_counts:
-            self._origin_counts[orig] = 0
+        Retains the built-in ``LEVELS`` rows and the ``ORIGINS`` root while
+        removing stale dynamic children from previous files or sessions via
+        batch ``removeRows()`` calls. Emits ``checked_levels_changed`` or
+        ``checked_origins_changed`` if pruning changed the active filter sets.
+        """
+        prev_checked_levels = self.get_checked_levels()
+        prev_checked_origins = self.get_checked_origins()
+        base_levels = set(self.LEVELS)
 
-        for _, count_item in self._origin_items.values():
-            count_item.setText("0")
+        prev_updating = self._updating_checks
+        self._updating_checks = True
+        try:
+            # Remove dynamically added custom level rows beyond the built-in levels
+            if self._total_item is not None:
+                base_child_count = len(self.LEVELS) - 1
+                extra_count = self._total_item.rowCount() - base_child_count
+                if extra_count > 0:
+                    self._total_item.removeRows(base_child_count, extra_count)
+
+            for lvl in list(self._counts):
+                if lvl not in base_levels:
+                    del self._counts[lvl]
+                    self._metrics_items.pop(lvl, None)
+                else:
+                    self._counts[lvl] = 0
+
+            for _, count_item in self._metrics_items.values():
+                count_item.setText("0")
+
+            # Sync TOTAL tri-state from remaining built-in levels
+            if self._total_item is not None:
+                child_states = [
+                    item.checkState()
+                    for name, (item, _) in self._metrics_items.items()
+                    if name != "TOTAL"
+                ]
+                if all(s == Qt.CheckState.Checked for s in child_states):
+                    self._total_item.setCheckState(Qt.CheckState.Checked)
+                elif all(s == Qt.CheckState.Unchecked for s in child_states):
+                    self._total_item.setCheckState(Qt.CheckState.Unchecked)
+                else:
+                    self._total_item.setCheckState(Qt.CheckState.PartiallyChecked)
+
+            # Remove all dynamic origin child rows and reset ORIGINS root
+            if self._origins_item is not None:
+                origin_child_count = self._origins_item.rowCount()
+                if origin_child_count > 0:
+                    self._origins_item.removeRows(0, origin_child_count)
+                self._origins_item.setCheckState(Qt.CheckState.Checked)
+
+            for orig in list(self._origin_counts):
+                if orig != "ORIGINS":
+                    del self._origin_counts[orig]
+                    self._origin_items.pop(orig, None)
+                else:
+                    self._origin_counts[orig] = 0
+
+            for _, count_item in self._origin_items.values():
+                count_item.setText("0")
+        finally:
+            self._updating_checks = prev_updating
+
+        new_checked_levels = self.get_checked_levels()
+        if new_checked_levels != prev_checked_levels:
+            self.checked_levels_changed.emit(new_checked_levels)
+
+        new_checked_origins = self.get_checked_origins()
+        if new_checked_origins != prev_checked_origins:
+            self.checked_origins_changed.emit(new_checked_origins)
+
+    def set_level_checked(self, level: str, checked: bool) -> bool:
+        """
+        Set the checkbox state for a severity level (or ``"TOTAL"``).
+
+        Parameters
+        ----------
+        level : str
+            Severity level name (e.g., ``"INFO"``, ``"ERROR"``, ``"TOTAL"``).
+        checked : bool
+            ``True`` to check the row, ``False`` to uncheck it.
+
+        Returns
+        -------
+        bool
+            ``True`` if the level row exists and was updated, ``False`` otherwise.
+        """
+        clean = level.strip().upper()
+        key = "TOTAL" if clean == "TOTAL" else LogSeverity.normalize(level)
+        pair = self._metrics_items.get(key)
+        if pair is None:
+            return False
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        pair[0].setCheckState(state)
+        return True
+
+    def set_origin_checked(self, origin: str, checked: bool) -> bool:
+        """
+        Set the checkbox state for a logger/module origin (or ``"ORIGINS"``).
+
+        Parameters
+        ----------
+        origin : str
+            Origin name (empty strings map to ``"(default)"``) or ``"ORIGINS"``.
+        checked : bool
+            ``True`` to check the row, ``False`` to uncheck it.
+
+        Returns
+        -------
+        bool
+            ``True`` if the origin row exists and was updated, ``False`` otherwise.
+        """
+        key = origin.strip() if origin else "(default)"
+        pair = self._origin_items.get(key)
+        if pair is None:
+            return False
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        pair[0].setCheckState(state)
+        return True
 
     def get_count(self, severity: str) -> int:
         """
