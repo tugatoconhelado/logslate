@@ -1,13 +1,33 @@
 [project]
 name = "logslate"
 version = "0.1.0"
-description = "Add your description here"
+description = "A modular, high-throughput PySide6 log viewer widget and standalone desktop log inspector."
+keywords = ['pyside6', 'qt', 'qt6', 'logging', 'log-viewer', 'gui', 'widget']
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: System :: Logging",
+  "Typing :: Typed",
+]
 readme = "README.md"
 authors = [{ name = "Nicolás Vera Castillo", email = "nicolas.vera@uc.cl" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["PySide6>=6.6.0"]
+
+[project.urls]
+Homepage = "https://github.com/tugatoconhelado/logslate"
+Repository = "https://github.com/tugatoconhelado/logslate"
+Issues = "https://github.com/tugatoconhelado/logslate/issues"
+Changelog = "https://github.com/tugatoconhelado/logslate/blob/main/changelog.md"
 
 [project.optional-dependencies]
 loguru = ["loguru>=0.7.0"]
@@ -28,6 +48,10 @@ dev = [
   "ruff>=0.16.1",
   "ty>=0.0.114",
 ]
+
+[tool.uv.build-backend]
+source-exclude = ["**/.DS_Store"]
+wheel-exclude = ["**/.DS_Store"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

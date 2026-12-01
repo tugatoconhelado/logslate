@@ -1,94 +1,126 @@
-# Log Viewer & Navigator
+# LogSlate
 
-A modular log viewer and navigator component
-implemented in Python using **PySide6**. Designed by Principal Python & PySide
-GUI architectural standards, it runs seamlessly as an **independent standalone
-desktop application** or can be dropped into an existing PySide6 application
-layout as a standard `QWidget` with zero layout margin conflicts.
+A modular, high-throughput **PySide6** log viewer and navigator component. Run
+it as a standalone desktop log inspector via the `logslate` CLI, or embed
+`LogViewerWidget` directly into any PySide6 `QMainWindow`, `QDockWidget`, or
+layout with zero outer margin conflicts.
+
+<!-- Screenshot placeholder: add docs/screenshot.png and uncomment for GitHub + PyPI
+![LogSlate Screenshot](https://raw.githubusercontent.com/tugatoconhelado/logslate/main/docs/screenshot.png)
+-->
+
+---
+
+## Installation
+
+```bash
+# Core package (PySide6 + standard library logging)
+pip install logslate
+
+# With optional Loguru extra
+pip install "logslate[loguru]"
+
+# Or with uv
+uv add logslate
+```
+
+Requires **Python 3.11+** and **PySide6 6.6+**.
 
 ---
 
 ## Key Features
 
-### 1. Unified Input Pipeline
+### Unified Input Pipeline
 
 - **Standard Python `logging` (`QtLogHandler`)**: Thread-safe `logging.Handler`
   that forwards `LogRecord` objects (including formatted exception tracebacks)
-  into the Qt event loop.
-- **Loguru Integration (`QtLoguruSink`)**: Custom sink for
+  into the Qt event loop with re-entrancy protection.
+- **Loguru Integration (`QtLoguruSink`)**: Callable sink for
   `loguru.logger.add(...)` supporting custom levels, origins, and exception
-  tracebacks.
+  tracebacks with zero hard runtime dependency on `loguru`.
 - **Direct Signal Ingestion (`viewer.log_received`)**: Accepts
-  `logging.LogRecord`, Loguru `Message`, `dict`, `LogEntry`, or raw `str`
-  objects from any background thread.
+  `logging.LogRecord`, Loguru `Message`, `dict` / `Mapping`, `LogEntry`, or raw
+  `str` objects safely across threads.
 - **Async File Loader (`LogFileReaderThread` & `LogParser`)**: Background
-  `QThread` reader for `.log`, `.txt`, and `.jsonl` (NDJSON / Loguru
-  serialized) files with multi-line stack trace stitching and custom regex
-  pattern registration.
+  `QThread` chunked reader for `.log`, `.txt`, and `.jsonl` (NDJSON and Loguru
+  serialized) files with multi-line stack trace stitching, Loguru/stdlib/ISO-8601
+  detection, and custom regex pattern registration.
 
-### 2. High-Throughput Architecture & Memory Safety
+### High-Throughput Architecture & Memory Safety
 
-- **Virtual `LogTableModel` (`QAbstractTableModel`)**: Stores lightweight
+- **Virtual `LogTableModel` (`QAbstractTableModel`)**: Stores slotted
   `LogEntry` dataclasses in a bounded ring buffer (`max_entries`, default
-  `10,000`) with `O(1)` fixed `24px` row heights and lazy cell evaluation.
-- **60 FPS UI Coalescing & Debounced Search**: Buffers high-frequency live
-  logs into `16ms` batch flushes and debounces regex search input (`150ms`)
-  compiled via Python's `re` engine.
-- **Zero Frame-Reference Leaks**: Formats exception tracebacks at ingestion
-  time and drops raw `tb_frame` references so local variables in worker threads
-  are garbage-collected immediately.
+  `10,000`) with DPI-aware fixed row heights and lazy cell evaluation.
+- **60 FPS UI Coalescing & Debounced Search**: Batches high-frequency live logs
+  into `16 ms` UI flushes and debounces regex filtering (`150 ms`).
+- **Zero Frame-Reference Leaks**: Formats exception tracebacks at ingestion time
+  and drops raw traceback frame references so local variables in worker threads
+  are garbage-collected promptly.
 
-### 3. Interactive Navigation & Workbench UX
+### Interactive Navigation, Theming & Export
 
 - **Sidebar Level & Origin Tree (`LogMetricsModel`)**: Real-time counters and
   tri-state checkboxes to filter by severity (`TOTAL` -> `TRACE`...`CRITICAL` +
   custom levels) and logger/module origin (`ORIGINS` -> per-module checkboxes).
-- **Inline Row Expansion**: Double-click any multi-line traceback or long
-  single-line log to toggle full word-wrapped row height.
-- **Smart Auto-Scroll**: Automatically pauses `Auto-scroll` when scrolling up
-  to inspect older logs and resumes when scrolling back to the bottom.
-- **Export & Clipboard**: Right-click context menu and `Ctrl+C` shortcut to
-  copy messages/rows or export selected rows to `.log`, `.txt`, `.jsonl`, or
-  `.csv` via `LogExporter`.
-- **Host App Integration**: Configurable toolbar/sidebar visibility flags,
-  `alert_logged` signal on `ERROR`/`CRITICAL` events, and `add_marker()` for
-  visual dividers.
+- **Adaptive Light/Dark & Custom Colors (`LogColors`)**: Automatically selects
+  high-contrast light (Catppuccin Latte) or dark (Catppuccin Mocha) severity
+  colors from the active Qt palette, or lets host applications push custom
+  colors and custom levels (`extra`) via `LogViewerWidget(colors=...)` or the
+  `viewer.set_colors(...)` Qt slot.
+- **Inline Row Expansion**: Double-click any multi-line traceback or long log to
+  expand full wrapped text, with `O(k)` row-height synchronization across
+  filtering, eviction, and column resizing.
+- **Smart Auto-Scroll**: Pauses `Auto-scroll` when you scroll up to inspect
+  older entries and resumes when you scroll back to the bottom.
+- **Export & Clipboard**: Right-click context menu and widget-scoped `Ctrl+C` /
+  `Ctrl+O` shortcuts to copy messages/rows in log order or export selected rows
+  to `.log`, `.txt`, `.jsonl`, or `.csv` via `LogExporter`.
 
 ---
 
 ## Quickstart
 
-### Run Standalone Demo
-
-You can launch the component as an independent application with a live
-simulation stream:
+### Standalone CLI
 
 ```bash
-uv run python -m logslate
+# Open an empty log viewer
+logslate
 
-# Execute via module flag
-python -m logslate
+# Open a log file directly
+logslate /path/to/app.log
+
+# Preview with live simulated logs (and optional theme/buffer flags)
+logslate --demo --theme light --max-entries 5000
+
+# Or invoke via Python module
+python -m logslate --demo
 ```
 
 ### Embedding in a Host PySide6 Application
 
+See [examples/embedded_dock.py](examples/embedded_dock.py) and
+[examples/loguru_example.py](examples/loguru_example.py) for complete runnable
+scripts.
+
 ```python
 import logging
-from loguru import logger
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QDockWidget, QMainWindow
-from logslate import LogViewerWidget, QtLogHandler, QtLoguruSink, LogSeverity
+
+from logslate import LogColors, LogViewerWidget, QtLogHandler
 
 
 class WorkbenchWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
         # 1. Create and configure the embedded LogViewerWidget
         self.log_viewer = LogViewerWidget(
             max_entries=25_000,
             show_open_button=False,  # Hide file open button in embedded mode
-            show_sidebar=True,
+            colors=LogColors(error="#dc2626"),
         )
 
         # 2. Place inside a bottom QDockWidget
@@ -96,32 +128,38 @@ class WorkbenchWindow(QMainWindow):
         log_dock.setWidget(self.log_viewer)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, log_dock)
 
-        # 3. Connect standard Python logging (or Loguru)
-        qt_handler = QtLogHandler(self.log_viewer.log_received)
-        logging.getLogger().addHandler(qt_handler)
+        # 3. Connect standard Python logging
+        self.qt_handler = QtLogHandler(self.log_viewer.log_received)
+        logging.getLogger().addHandler(self.qt_handler)
 
-        # Or with Loguru:
-        logger.add(QtLoguruSink(self.log_viewer.log_received), level="TRACE")
-
-        # 4. Optional: Listen for background ERROR / CRITICAL alerts
+        # 4. Optional: Listen for ERROR / CRITICAL alerts
         self.log_viewer.alert_logged.connect(
-            lambda entry: log_dock.setWindowTitle(f"System Logs (⚠ {entry.level})")
+            lambda entry: log_dock.setWindowTitle(f"System Logs ({entry.level})")
         )
 
-        # 5. Optional: Insert visual markers
+        # 5. Optional: Insert visual session markers
         self.log_viewer.add_marker("Session #1 Started")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        logging.getLogger().removeHandler(self.qt_handler)
+        self.log_viewer.shutdown()
+        super().closeEvent(event)
 ```
 
-### Customizing severity colors, custom levels, and file regex patterns
+### Customizing Severity Colors, Custom Levels & File Regex Patterns
 
 ```python
 from logslate import LogColors, LogParser, LogViewerWidget
 
-# Configure built-in light/dark palettes, partial overrides, or custom levels
-viewer = LogViewerWidget(colors=LogColors(error="#dc2626", extra={"AUDIT": "#cba6f7"}))
+# Configure partial overrides and custom levels (works for live logs and file parsing)
+viewer = LogViewerWidget(
+    colors=LogColors(error="#dc2626", extra={"AUDIT": "#7c3aed"}),
+)
 
-# Or push a new palette at runtime (also works as a Qt slot)
+# Push a preset or custom mapping at runtime (also works as a Qt @Slot)
 viewer.set_colors(LogColors.light())
+viewer.set_colors({"INFO": "#2563eb", "AUDIT": "#7c3aed"})
+viewer.reset_colors()  # Return to automatic light/dark palette detection
 
 # Register a custom log file regex pattern for LogFileReaderThread
 LogParser.register_pattern(
@@ -131,10 +169,29 @@ LogParser.register_pattern(
 
 ---
 
-## Running Unit Tests
+## API Overview (`LogViewerWidget`)
 
-The package includes a comprehensive automated test suite (`pytest` + `pytest-qt`):
+| Category | Members |
+| --- | --- |
+| **Constructor options** | `parent`, `max_entries=10_000`, `show_open_button=True`, `show_clear_button=True`, `show_sidebar=True`, `show_toolbar=True`, `show_statusbar=True`, `colors=None` |
+| **Signals** | `log_received(object)`, `alert_logged(object)`, `file_load_started(str)`, `file_load_completed(int)`, `file_load_error(str)` |
+| **Key methods / slots** | `handle_log(record)`, `load_log_file(path)`, `add_marker(label)`, `clear_table()`, `set_colors(colors)`, `reset_colors()`, `get_metrics_summary()`, `shutdown()` |
+| **Visibility slots** | `set_open_button_visible(bool)`, `set_clear_button_visible(bool)`, `set_sidebar_visible(bool)`, `set_toolbar_visible(bool)`, `set_statusbar_visible(bool)`, `set_auto_scroll(bool)` |
+
+---
+
+## Development & Tests
 
 ```bash
-uv run pytest -v
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+QT_QPA_PLATFORM=offscreen uv run pytest --cov=logslate
 ```
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
