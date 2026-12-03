@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from ..reader import LogFileReaderThread
+from ..reader import LogFileReaderThread, LogParser
 from ..types import LogEntry
 
 
@@ -71,7 +71,7 @@ class _FileLoadController(QObject):
         self,
         file_path: str | Path,
         *,
-        extra_levels: Collection[str] | None = None,
+        parser: LogParser | None = None,
         before_start: Callable[[], None] | None = None,
     ) -> bool:
         """
@@ -85,9 +85,9 @@ class _FileLoadController(QObject):
         ----------
         file_path : str | Path
             Path to the ``.log``, ``.txt``, or ``.jsonl`` file to load.
-        extra_levels : Collection[str] | None, optional
-            Custom severity level names forwarded to ``LogFileReaderThread``
-            for file parsing.
+        parser : LogParser | None, optional
+            Optional ``LogParser`` instance forwarded to
+            ``LogFileReaderThread``.
         before_start : Callable[[], None] | None, optional
             Optional callback invoked after path validation and prior-thread
             cancellation, immediately before emitting ``load_started`` (e.g.,
@@ -121,7 +121,7 @@ class _FileLoadController(QObject):
             path_obj,
             chunk_size=self._chunk_size,
             parent=self,
-            extra_levels=extra_levels,
+            parser=parser,
         )
         self._reader_thread = thread
 

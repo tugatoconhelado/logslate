@@ -201,3 +201,123 @@ def _resolve_level_color(
     if custom_override is not None:
         return custom_override
     return _DARK_CUSTOM_QCOLOR if dark else _LIGHT_CUSTOM_QCOLOR
+
+
+class _ColorResolver:
+    """
+    Shared mutable severity-color palette state with an internal lookup cache.
+
+    Holds the active light/dark mode flag, optional per-level and custom
+    fallback overrides, and a ``dict[str, QColor]`` resolution cache that is
+    invalidated whenever the theme or overrides change. Intended to be shared
+    between ``LogTableModel`` and ``LogMetricsModel`` by ``LogViewerWidget``
+    (or instantiated standalone when a model is used in isolation).
+    """
+
+    __slots__ = (
+        "_cache",
+        "_color_overrides",
+        "_custom_color_override",
+        "_dark_mode",
+    )
+
+    def __init__(self, *, dark_mode: bool = True) -> None:
+        """
+        Initialize the color resolver with default built-in severity colors.
+
+        Parameters
+        ----------
+        dark_mode : bool, default=True
+            Whether to start using ``LogColors.dark()`` (``True``) or
+            ``LogColors.light()`` (``False``) as the fallback palette.
+        """
+        self._dark_mode: bool = dark_mode
+        self._color_overrides: dict[str, QColor] = {}
+        self._custom_color_override: QColor | None = None
+        self._cache: dict[str, QColor] = {}
+
+    @property
+    def dark_mode(self) -> bool:
+        """Return whether the active built-in fallback palette is dark mode."""
+        return self._dark_mode
+
+    @property
+    def custom_level_names(self) -> frozenset[str]:
+        """Return custom (non-standard) level names defined in color overrides."""
+        if not self._color_overrides:
+            return frozenset()
+        return frozenset(self._color_overrides.keys() - LogSeverity.STANDARD_LEVELS)
+
+    def resolve(self, level: str) -> QColor:
+        """
+        Resolve and cache the display ``QColor`` for ``level``.
+
+        Parameters
+        ----------
+        level : str
+            Severity level name (standard, alias, or custom).
+
+        Returns
+        -------
+        QColor
+            Resolved foreground color for ``level``.
+        """
+        cached = self._cache.get(level)
+        if cached is not None:
+            return cached
+        color = _resolve_level_color(
+            level,
+            dark=self._dark_mode,
+            overrides=self._color_overrides,
+            custom_override=self._custom_color_override,
+        )
+        self._cache[level] = color
+        return color
+
+    def set_dark_mode(self, dark: bool) -> bool:
+        """
+        Switch the fallback built-in palette between dark and light.
+
+        Parameters
+        ----------
+        dark : bool
+            ``True`` for ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
+
+        Returns
+        -------
+        bool
+            ``True`` if the mode changed (cache invalidated), ``False`` otherwise.
+        """
+        if self._dark_mode == dark:
+            return False
+        self._dark_mode = dark
+        self._cache.clear()
+        return True
+
+    def set_colors(self, colors: ColorInput) -> None:
+        """
+        Apply severity color overrides and invalidate the lookup cache.
+
+        Parameters
+        ----------
+        colors : LogColors | Mapping[str, str | QColor]
+            Palette dataclass or mapping of severity names to colors.
+        """
+        self._color_overrides, self._custom_color_override = _coerce_colors(colors)
+        self._cache.clear()
+
+    def reset_colors(self) -> bool:
+        """
+        Clear all color overrides and invalidate the lookup cache.
+
+        Returns
+        -------
+        bool
+            ``True`` if any overrides were cleared, ``False`` if already default.
+        """
+        if not self._color_overrides and self._custom_color_override is None:
+            return False
+        self._color_overrides.clear()
+        self._custom_color_override = None
+        self._cache.clear()
+        return True

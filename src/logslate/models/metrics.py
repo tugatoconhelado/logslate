@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from PySide6.QtCore import (
     QObject,
@@ -12,7 +12,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 
-from ..theme import ColorInput, _coerce_colors, _resolve_level_color
+from ..theme import ColorInput, _ColorResolver
 from ..types import LogEntry, LogSeverity
 
 
@@ -39,7 +39,23 @@ class LogMetricsModel(QStandardItemModel):
     checked_levels_changed = Signal(object)
     checked_origins_changed = Signal(object)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        color_resolver: _ColorResolver | None = None,
+    ) -> None:
+        """
+        Initialize the hierarchical sidebar metrics model.
+
+        Parameters
+        ----------
+        parent : QObject | None, optional
+            Parent ``QObject``, by default ``None``.
+        color_resolver : _ColorResolver | None, optional
+            Optional shared color resolver. When ``None``, creates an isolated
+            resolver for standalone model usage.
+        """
         super().__init__(parent)
 
         self._counts: dict[str, int] = {lvl: 0 for lvl in self.LEVELS}
@@ -51,14 +67,14 @@ class LogMetricsModel(QStandardItemModel):
         self._origins_item: QStandardItem | None = None
 
         self._updating_checks: bool = False
-        self._dark_mode: bool = True
-        self._color_overrides: dict[str, QColor] = {}
-        self._custom_color_override: QColor | None = None
+        self._colors: _ColorResolver = (
+            color_resolver if color_resolver is not None else _ColorResolver()
+        )
 
         self._init_rows()
         self.itemChanged.connect(self._on_item_changed)
 
-    def _refresh_level_colors(self) -> None:
+    def refresh_colors(self) -> None:
         """Update ``ForegroundRole`` on all child level items without filter emits."""
         prev_updating = self._updating_checks
         self._updating_checks = True
@@ -66,12 +82,7 @@ class LogMetricsModel(QStandardItemModel):
             for lvl, (lvl_item, count_item) in self._metrics_items.items():
                 if lvl == "TOTAL":
                     continue
-                fg_color = _resolve_level_color(
-                    lvl,
-                    dark=self._dark_mode,
-                    overrides=self._color_overrides,
-                    custom_override=self._custom_color_override,
-                )
+                fg_color = self._colors.resolve(lvl)
                 lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
                 count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
         finally:
@@ -86,10 +97,8 @@ class LogMetricsModel(QStandardItemModel):
         dark : bool
             ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
         """
-        if self._dark_mode == dark:
-            return
-        self._dark_mode = dark
-        self._refresh_level_colors()
+        if self._colors.set_dark_mode(dark):
+            self.refresh_colors()
 
     def set_colors(self, colors: ColorInput) -> None:
         """
@@ -100,16 +109,13 @@ class LogMetricsModel(QStandardItemModel):
         colors : LogColors | Mapping[str, str | QColor]
             Palette dataclass or mapping of severity names to colors.
         """
-        self._color_overrides, self._custom_color_override = _coerce_colors(colors)
-        self._refresh_level_colors()
+        self._colors.set_colors(colors)
+        self.refresh_colors()
 
     def reset_colors(self) -> None:
         """Clear all color overrides and revert sidebar rows to built-in colors."""
-        if not self._color_overrides and self._custom_color_override is None:
-            return
-        self._color_overrides.clear()
-        self._custom_color_override = None
-        self._refresh_level_colors()
+        if self._colors.reset_colors():
+            self.refresh_colors()
 
     def _init_rows(self) -> None:
         self.setColumnCount(2)
@@ -123,14 +129,76 @@ class LogMetricsModel(QStandardItemModel):
     # Row creation and checkbox checking
     # =========================================================================
 
+    def _create_tree_row(
+        self,
+        key: str,
+        *,
+        is_root: bool,
+        parent_item: QStandardItem | None,
+        foreground: QColor | None = None,
+    ) -> tuple[QStandardItem, QStandardItem]:
+        """
+        Build a checkable ``(label_item, count_item)`` tree row and attach it.
+
+        Dynamic children inherit ``Unchecked`` when their root parent is
+        currently unchecked so an active "uncheck all" filter stays consistent.
+
+        Parameters
+        ----------
+        key : str
+            Row label and ``UserRole`` identifier.
+        is_root : bool
+            ``True`` for top-level tristate roots (``"TOTAL"`` / ``"ORIGINS"``).
+        parent_item : QStandardItem | None
+            Parent root item for child rows, or ``None`` to append at top level.
+        foreground : QColor | None, optional
+            Optional foreground color applied to both label and count items.
+
+        Returns
+        -------
+        tuple[QStandardItem, QStandardItem]
+            Created ``(label_item, count_item)`` pair.
+        """
+        label_item = QStandardItem(key)
+        label_item.setEditable(False)
+        label_item.setCheckable(True)
+
+        if (
+            not is_root
+            and parent_item is not None
+            and parent_item.checkState() == Qt.CheckState.Unchecked
+        ):
+            initial_state = Qt.CheckState.Unchecked
+        else:
+            initial_state = Qt.CheckState.Checked
+        label_item.setCheckState(initial_state)
+
+        count_item = QStandardItem("0")
+        count_item.setEditable(False)
+
+        label_item.setData(key, role=Qt.ItemDataRole.UserRole)
+        count_item.setData(0, role=Qt.ItemDataRole.UserRole)
+
+        if is_root:
+            label_item.setAutoTristate(True)
+            bold_font = QFont()
+            bold_font.setBold(True)
+            label_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+            count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+        elif foreground is not None:
+            label_item.setData(foreground, role=Qt.ItemDataRole.ForegroundRole)
+            count_item.setData(foreground, role=Qt.ItemDataRole.ForegroundRole)
+
+        if not is_root and parent_item is not None:
+            parent_item.appendRow([label_item, count_item])
+        else:
+            self.appendRow([label_item, count_item])
+
+        return label_item, count_item
+
     def _add_level_row(self, lvl: str) -> None:
         """
         Create a row for ``TOTAL`` (root) or a child severity level.
-
-        Sets all item roles before attaching the row to the model and guards
-        against re-entrant ``itemChanged`` signals. Dynamic children inherit
-        ``Unchecked`` when ``TOTAL`` is currently unchecked so the active
-        filter remains consistent.
 
         Parameters
         ----------
@@ -141,60 +209,23 @@ class LogMetricsModel(QStandardItemModel):
         self._updating_checks = True
         try:
             self._counts[lvl] = 0
-            lvl_item = QStandardItem(lvl)
-            lvl_item.setEditable(False)
-            lvl_item.setCheckable(True)
-
-            if (
-                lvl != "TOTAL"
-                and self._total_item is not None
-                and self._total_item.checkState() == Qt.CheckState.Unchecked
-            ):
-                initial_state = Qt.CheckState.Unchecked
-            else:
-                initial_state = Qt.CheckState.Checked
-            lvl_item.setCheckState(initial_state)
-
-            count_item = QStandardItem("0")
-            count_item.setEditable(False)
-
-            lvl_item.setData(lvl, role=Qt.ItemDataRole.UserRole)
-            count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-
-            if lvl == "TOTAL":
-                lvl_item.setAutoTristate(True)
-                total_font = QFont()
-                total_font.setBold(True)
-                lvl_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
-                count_item.setData(total_font, role=Qt.ItemDataRole.FontRole)
-                self._total_item = lvl_item
-                self._metrics_items[lvl] = (lvl_item, count_item)
-                self.appendRow([lvl_item, count_item])
-            else:
-                fg_color = _resolve_level_color(
-                    lvl,
-                    dark=self._dark_mode,
-                    overrides=self._color_overrides,
-                    custom_override=self._custom_color_override,
-                )
-                lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-                count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-                self._metrics_items[lvl] = (lvl_item, count_item)
-                if self._total_item is not None:
-                    self._total_item.appendRow([lvl_item, count_item])
-                else:
-                    self.appendRow([lvl_item, count_item])
+            is_root = lvl == "TOTAL"
+            fg_color = None if is_root else self._colors.resolve(lvl)
+            pair = self._create_tree_row(
+                lvl,
+                is_root=is_root,
+                parent_item=self._total_item,
+                foreground=fg_color,
+            )
+            if is_root:
+                self._total_item = pair[0]
+            self._metrics_items[lvl] = pair
         finally:
             self._updating_checks = prev_updating
 
     def _add_origin_row(self, origin: str) -> None:
         """
         Create a row for ``ORIGINS`` (root) or a child logger/module origin.
-
-        Sets all item roles before attaching the row to the model and guards
-        against re-entrant ``itemChanged`` signals. Dynamic children inherit
-        ``Unchecked`` when ``ORIGINS`` is currently unchecked so the active
-        filter remains consistent.
 
         Parameters
         ----------
@@ -205,42 +236,15 @@ class LogMetricsModel(QStandardItemModel):
         self._updating_checks = True
         try:
             self._origin_counts[origin] = 0
-
-            orig_item = QStandardItem(origin)
-            orig_item.setEditable(False)
-            orig_item.setCheckable(True)
-
-            if (
-                origin != "ORIGINS"
-                and self._origins_item is not None
-                and self._origins_item.checkState() == Qt.CheckState.Unchecked
-            ):
-                initial_state = Qt.CheckState.Unchecked
-            else:
-                initial_state = Qt.CheckState.Checked
-            orig_item.setCheckState(initial_state)
-
-            count_item = QStandardItem("0")
-            count_item.setEditable(False)
-
-            orig_item.setData(origin, role=Qt.ItemDataRole.UserRole)
-            count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-
-            if origin == "ORIGINS":
-                orig_item.setAutoTristate(True)
-                bold_font = QFont()
-                bold_font.setBold(True)
-                orig_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-                count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-                self._origins_item = orig_item
-                self._origin_items[origin] = (orig_item, count_item)
-                self.appendRow([orig_item, count_item])
-            else:
-                self._origin_items[origin] = (orig_item, count_item)
-                if self._origins_item is not None:
-                    self._origins_item.appendRow([orig_item, count_item])
-                else:
-                    self.appendRow([orig_item, count_item])
+            is_root = origin == "ORIGINS"
+            pair = self._create_tree_row(
+                origin,
+                is_root=is_root,
+                parent_item=self._origins_item,
+            )
+            if is_root:
+                self._origins_item = pair[0]
+            self._origin_items[origin] = pair
         finally:
             self._updating_checks = prev_updating
 
@@ -340,14 +344,16 @@ class LogMetricsModel(QStandardItemModel):
         self._metrics_items[norm_level][1].setText(str(self._counts[norm_level]))
         self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
 
-    def increment_batch(self, entries: Sequence[LogEntry]) -> None:
+    def _adjust_batch(self, entries: Sequence[LogEntry], sign: Literal[1, -1]) -> None:
         """
-        Increment metrics from a batch of LogEntry objects in a single pass.
+        Adjust level and origin counters for a batch of entries.
 
         Parameters
         ----------
         entries : Sequence[LogEntry]
-            Sequence of LogEntry instances.
+            Log entries to tally.
+        sign : Literal[1, -1]
+            ``1`` to increment counts or ``-1`` to decrement counts.
         """
         if not entries:
             return
@@ -361,29 +367,32 @@ class LogMetricsModel(QStandardItemModel):
             origin_counts[orig] = origin_counts.get(orig, 0) + 1
 
         for lvl, count in batch_counts.items():
-            self.increment(lvl, count)
+            self.increment(lvl, sign * count)
 
         for orig, count in origin_counts.items():
-            self.increment_origin(orig, count)
+            self.increment_origin(orig, sign * count)
+
+    def increment_batch(self, entries: Sequence[LogEntry]) -> None:
+        """
+        Increment metrics from a batch of ``LogEntry`` objects in a single pass.
+
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Sequence of ``LogEntry`` instances.
+        """
+        self._adjust_batch(entries, 1)
 
     def decrement_batch(self, entries: Sequence[LogEntry]) -> None:
-        """Decrement metrics for a batch of evicted LogEntry objects."""
-        if not entries:
-            return
+        """
+        Decrement metrics for a batch of evicted ``LogEntry`` objects.
 
-        batch_counts: dict[str, int] = {}
-        origin_counts: dict[str, int] = {}
-        for entry in entries:
-            lvl = LogSeverity.normalize(entry.level)
-            batch_counts[lvl] = batch_counts.get(lvl, 0) + 1
-            orig = entry.origin.strip() if entry.origin else "(default)"
-            origin_counts[orig] = origin_counts.get(orig, 0) + 1
-
-        for lvl, count in batch_counts.items():
-            self.increment(lvl, -count)
-
-        for orig, count in origin_counts.items():
-            self.increment_origin(orig, -count)
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Sequence of evicted ``LogEntry`` instances.
+        """
+        self._adjust_batch(entries, -1)
 
     def increment_origin(self, origin: str, count: int = 1) -> None:
         """

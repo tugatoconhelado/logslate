@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -43,7 +44,8 @@ from PySide6.QtWidgets import (
 
 from ..exporter import LogExporter
 from ..models import LogFilterModel, LogMetricsModel, LogTableModel
-from ..theme import ColorInput
+from ..reader import LogParser
+from ..theme import ColorInput, _ColorResolver
 from ..types import LogEntry, LogInput
 from .file_loader import _FileLoadController
 from .row_heights import _RowHeightSynchronizer
@@ -126,8 +128,11 @@ class LogViewerWidget(QWidget):
         self._flush_timer.setInterval(16)  # Around 60 fps ui coalescing
         self._flush_timer.timeout.connect(self.flush_pending_logs)
 
-        self.table_model = LogTableModel(self, max_entries=max_entries)
-        self.metrics_model = LogMetricsModel(self)
+        self._color_resolver = _ColorResolver()
+        self.table_model = LogTableModel(
+            self, max_entries=max_entries, color_resolver=self._color_resolver
+        )
+        self.metrics_model = LogMetricsModel(self, color_resolver=self._color_resolver)
         self.filter_model = LogFilterModel(self)
         self.filter_model.setSourceModel(self.table_model)
 
@@ -335,9 +340,9 @@ class LogViewerWidget(QWidget):
         """Show or hide the bottom status bar."""
         self.status_widget.setVisible(visible)
 
-    # =========================================================================
+    # -------------------------------------------------------------------------
     # Severity colors & adaptive light/dark theme
-    # =========================================================================
+    # -------------------------------------------------------------------------
 
     def _is_dark_palette(self) -> bool:
         """Return ``True`` when the widget base background is dark."""
@@ -346,8 +351,9 @@ class LogViewerWidget(QWidget):
     def _sync_theme_palette(self) -> None:
         """Synchronize fallback built-in severity colors with light/dark mode."""
         is_dark = self._is_dark_palette()
-        self.table_model.set_dark_mode(is_dark)
-        self.metrics_model.set_dark_mode(is_dark)
+        if self._color_resolver.set_dark_mode(is_dark):
+            self.table_model.refresh_colors()
+            self.metrics_model.refresh_colors()
 
     @Slot(object)
     def set_colors(self, colors: ColorInput) -> None:
@@ -364,15 +370,18 @@ class LogViewerWidget(QWidget):
         colors : LogColors | Mapping[str, str | QColor]
             Severity color overrides to apply to this viewer.
         """
-        self.table_model.set_colors(colors)
-        self.metrics_model.set_colors(colors)
+        self._color_resolver.set_colors(colors)
+        self.table_model.refresh_colors()
+        self.metrics_model.refresh_colors()
 
     @Slot()
     def reset_colors(self) -> None:
         """Clear custom color overrides and restore automatic light/dark colors."""
-        self.table_model.reset_colors()
-        self.metrics_model.reset_colors()
-        self._sync_theme_palette()
+        overrides_cleared = self._color_resolver.reset_colors()
+        theme_changed = self._color_resolver.set_dark_mode(self._is_dark_palette())
+        if overrides_cleared or theme_changed:
+            self.table_model.refresh_colors()
+            self.metrics_model.refresh_colors()
 
     def changeEvent(self, event: QEvent) -> None:
         """Update built-in light/dark severity colors on palette changes."""
@@ -685,6 +694,17 @@ class LogViewerWidget(QWidget):
         """
         return self.metrics_model.get_all_counts()
 
+    def _collect_visible_entries(self) -> list[LogEntry]:
+        """Collect all ``LogEntry`` objects currently passing active filters."""
+        visible_entries: list[LogEntry] = []
+        for proxy_row in range(self.filter_model.rowCount()):
+            proxy_idx = self.filter_model.index(proxy_row, 0)
+            source_row = self.filter_model.mapToSource(proxy_idx).row()
+            entry = self.table_model.get_entry(source_row)
+            if entry is not None:
+                visible_entries.append(entry)
+        return visible_entries
+
     def export_logs(self, file_path: str | Path, *, visible_only: bool = True) -> int:
         """
         Export log entries to ``file_path`` (``.log``, ``.txt``, ``.jsonl``, ``.csv``).
@@ -702,29 +722,29 @@ class LogViewerWidget(QWidget):
         int
             Number of entries written to disk.
         """
-        if visible_only:
-            visible_entries: list[LogEntry] = []
-            for proxy_row in range(self.filter_model.rowCount()):
-                proxy_idx = self.filter_model.index(proxy_row, 0)
-                source_row = self.filter_model.mapToSource(proxy_idx).row()
-                entry = self.table_model.get_entry(source_row)
-                if entry is not None:
-                    visible_entries.append(entry)
-            entries = visible_entries
-        else:
-            entries = self.table_model.get_all_entries()
-
+        entries = (
+            self._collect_visible_entries()
+            if visible_only
+            else self.table_model.get_all_entries()
+        )
         return LogExporter.export(entries, file_path)
 
-    @Slot()
-    def _export_visible_rows(self) -> None:
-        """Open a Save File dialog and export all currently visible rows."""
-        if self.filter_model.rowCount() == 0:
-            return
+    def _export_entries_with_dialog(
+        self, title: str, entries: Sequence[LogEntry]
+    ) -> None:
+        """
+        Prompt for a destination path and export ``entries`` to disk.
 
+        Parameters
+        ----------
+        title : str
+            Save File dialog title.
+        entries : Sequence[LogEntry]
+            Log entries to write when the user confirms a destination path.
+        """
         file_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Visible Logs",
+            title,
             str(Path.home() / "exported_logs.log"),
             LogExporter.FILE_DIALOG_FILTER,
         )
@@ -732,7 +752,7 @@ class LogViewerWidget(QWidget):
             return
 
         try:
-            count = self.export_logs(file_path, visible_only=True)
+            count = LogExporter.export(entries, file_path)
             self._update_status_lbl(
                 f"Exported {count:,} log(s) to {Path(file_path).name}"
             )
@@ -740,6 +760,15 @@ class LogViewerWidget(QWidget):
             err_msg = f"Failed to export logs: {exc}"
             self._update_status_lbl(err_msg)
             self._show_warning("Export Error", err_msg)
+
+    @Slot()
+    def _export_visible_rows(self) -> None:
+        """Open a Save File dialog and export all currently visible rows."""
+        if self.filter_model.rowCount() == 0:
+            return
+        self._export_entries_with_dialog(
+            "Export Visible Logs", self._collect_visible_entries()
+        )
 
     @Slot()
     def _export_selected_rows(self) -> None:
@@ -748,30 +777,12 @@ class LogViewerWidget(QWidget):
         if not selection:
             return
 
-        file_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Selected Logs",
-            str(Path.home() / "exported_logs.log"),
-            LogExporter.FILE_DIALOG_FILTER,
-        )
-        if not file_path:
-            return
-
         entries: list[LogEntry | None] = [
             self.table_model.get_entry(self.filter_model.mapToSource(idx).row())
             for idx in sorted(selection, key=lambda x: x.row())
         ]
         valid_entries: list[LogEntry] = [e for e in entries if e is not None]
-
-        try:
-            count: int = LogExporter.export(valid_entries, file_path)
-            self._update_status_lbl(
-                f"Exported {count:,} log(s) to {Path(file_path).name}"
-            )
-        except OSError as exc:
-            err_msg = f"Failed to export logs: {exc}"
-            self._update_status_lbl(err_msg)
-            self._show_warning("Export Error", err_msg)
+        self._export_entries_with_dialog("Export Selected Logs", valid_entries)
 
     # =========================================================================
     # File handling
@@ -790,7 +801,11 @@ class LogViewerWidget(QWidget):
             self.load_log_file(file_path)
 
     def load_log_file(
-        self, file_path: str | Path, *, clear_existing: bool = False
+        self,
+        file_path: str | Path,
+        *,
+        clear_existing: bool = False,
+        parser: LogParser | None = None,
     ) -> None:
         """
         Asynchronously load and parse a log file in a background thread.
@@ -807,10 +822,19 @@ class LogViewerWidget(QWidget):
             When ``True``, clear existing table entries and sidebar metrics
             before loading the new file. When ``False`` (default), append
             entries to the existing table.
+        parser : LogParser | None, optional
+            Optional ``LogParser`` instance (e.g., configured with
+            ``custom_patterns``). When ``None``, a ``LogParser`` is created
+            automatically using ``self._color_resolver.custom_level_names``.
         """
+        effective_parser = (
+            parser
+            if parser is not None
+            else LogParser(extra_levels=self._color_resolver.custom_level_names)
+        )
         self._file_loader.load(
             file_path,
-            extra_levels=self.table_model.custom_level_names,
+            parser=effective_parser,
             before_start=self.clear_table if clear_existing else None,
         )
 
@@ -892,7 +916,7 @@ class LogViewerWidget(QWidget):
 
     def _update_filter_status(self) -> None:
         """Update the filter status label for active level, origin, and text filters."""
-        allowed_levels = self.filter_model._allowed_levels
+        allowed_levels = self.filter_model.allowed_levels
         if allowed_levels is None:
             level_part = "Level Filter: All"
         elif not allowed_levels:
@@ -903,14 +927,14 @@ class LogViewerWidget(QWidget):
 
         parts = [level_part]
 
-        allowed_origins = self.filter_model._allowed_origins
+        allowed_origins = self.filter_model.allowed_origins
         if allowed_origins is not None:
             if not allowed_origins:
                 parts.append("Origins: None")
             else:
                 parts.append(f"Origins: {len(allowed_origins)} selected")
 
-        text_filter = self.filter_model._text_filter
+        text_filter = self.filter_model.text_filter
         if text_filter:
             parts.append(f"Text: '{text_filter}'")
 

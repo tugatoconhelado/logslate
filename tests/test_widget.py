@@ -1,7 +1,7 @@
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
-from logslate import LogColors, LogEntry, LogViewerWidget
+from logslate import LogColors, LogEntry, LogParser, LogViewerWidget
 
 
 class TestLogViewerWidget:
@@ -218,7 +218,7 @@ class TestLogViewerWidget:
             viewer.handle_log(entry)
         viewer.flush_pending_logs()
         # Filter to only INFO logs (2 entries) and select all visible rows
-        viewer.filter_model.set_level_filter("INFO")
+        viewer.filter_model.set_allowed_levels({"INFO"})
         viewer.log_table.selectAll()
         out_file = tmp_path / "filtered_info.log"
         monkeypatch.setattr(
@@ -615,3 +615,26 @@ class TestLogViewerWidget:
         assert len(all_out.read_text(encoding="utf-8").splitlines()) == len(
             sample_entries
         )
+
+    def test_load_log_file_with_custom_parser(self, viewer, tmp_path, qtbot):
+        """load_log_file accepts an explicit LogParser with custom patterns."""
+        custom_file = tmp_path / "custom.log"
+        custom_file.write_text(
+            "SVC_ERR [payments] Card declined\nSVC_INFO [auth] Token refreshed\n",
+            encoding="utf-8",
+        )
+        parser = LogParser(
+            custom_patterns=[
+                r"^SVC_(?P<level>\w+)\s+\[(?P<origin>[^\]]+)\]\s+(?P<message>.*)$"
+            ]
+        )
+
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000) as blocker:
+            viewer.load_log_file(custom_file, parser=parser)
+
+        assert blocker.args == [2]
+        entries = viewer.table_model.get_all_entries()
+        assert [(e.level, e.origin, e.message) for e in entries] == [
+            ("ERROR", "payments", "Card declined"),
+            ("INFO", "auth", "Token refreshed"),
+        ]
