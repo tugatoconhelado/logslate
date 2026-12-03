@@ -1,6 +1,7 @@
 release_readiness_review.md
 docs/architecture.md
 
+AGENTS.md
 # Python & packaging
 __pycache__/
 *.py[oc]
