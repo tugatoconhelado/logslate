@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .toolbar import LogToolbar
 from .viewer import LogViewerWidget
 
-__all__ = ["LogViewerWidget"]
+__all__ = ["LogToolbar", "LogViewerWidget"]

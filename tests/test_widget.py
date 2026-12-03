@@ -17,7 +17,7 @@ class TestLogViewerWidget:
 
         assert viewer.table_model.rowCount() == 0
         assert viewer.filter_model.rowCount() == 0
-        assert viewer.autoscroll_check.isChecked() is True
+        assert viewer.toolbar.autoscroll_check.isChecked() is True
         assert viewer._auto_scroll is True
         assert viewer.get_metrics_summary()["TOTAL"] == 0
 
@@ -45,12 +45,12 @@ class TestLogViewerWidget:
         for entry in sample_entries:
             viewer.handle_log(entry)
         viewer.flush_pending_logs()
-        viewer.filter_edit.setText("redis")
-        viewer._apply_text_filter()
+        viewer.toolbar.filter_edit.setText("redis")
+        viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 1
         assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
-        viewer.filter_edit.clear()
-        viewer._apply_text_filter()
+        viewer.toolbar.filter_edit.clear()
+        viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 5
         assert viewer.status_lbl.text() == "Showing all 5 logs"
 
@@ -83,7 +83,7 @@ class TestLogViewerWidget:
 
         assert viewer.table_model.rowCount() == 5
 
-        qtbot.mouseClick(viewer.clear_btn, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(viewer.toolbar.clear_btn, Qt.MouseButton.LeftButton)
 
         assert viewer.table_model.rowCount() == 0
         assert viewer.filter_model.rowCount() == 0
@@ -94,10 +94,10 @@ class TestLogViewerWidget:
         """Test toggling the auto-scroll checkbox updates internal state."""
         assert viewer._auto_scroll is True
 
-        viewer.autoscroll_check.setChecked(False)
+        viewer.toolbar.autoscroll_check.setChecked(False)
         assert viewer._auto_scroll is False
 
-        viewer.autoscroll_check.setChecked(True)
+        viewer.toolbar.autoscroll_check.setChecked(True)
         assert viewer._auto_scroll is True
 
     def test_copy_selected_messages_and_rows(self, viewer, sample_entries):
@@ -173,11 +173,11 @@ class TestLogViewerWidget:
         # Simulate user scrolling up away from the bottom
         scrollbar.setValue(0)
         assert viewer._auto_scroll is False
-        assert viewer.autoscroll_check.isChecked() is False
+        assert viewer.toolbar.autoscroll_check.isChecked() is False
         # Simulate user scrolling back to the bottom
         scrollbar.setValue(scrollbar.maximum())
         assert viewer._auto_scroll is True
-        assert viewer.autoscroll_check.isChecked() is True
+        assert viewer.toolbar.autoscroll_check.isChecked() is True
 
     def test_embedded_mode_visibility_controls(self, qtbot):
         """Test constructor flags and setter methods for embedded UI controls."""
@@ -190,10 +190,10 @@ class TestLogViewerWidget:
         )
         qtbot.addWidget(widget)
 
-        assert widget.open_btn.isHidden() is True
-        assert widget.clear_btn.isHidden() is True
+        assert widget.toolbar.open_btn.isHidden() is True
+        assert widget.toolbar.clear_btn.isHidden() is True
         assert widget.level_tree.isHidden() is True
-        assert widget.toolbar_widget.isHidden() is True
+        assert widget.toolbar.isHidden() is True
         assert widget.status_widget.isHidden() is True
 
         # Re-enable via public setter methods
@@ -202,9 +202,9 @@ class TestLogViewerWidget:
         widget.set_clear_button_visible(True)
         widget.set_sidebar_visible(True)
         widget.set_statusbar_visible(True)
-        assert widget.toolbar_widget.isHidden() is False
-        assert widget.open_btn.isHidden() is False
-        assert widget.clear_btn.isHidden() is False
+        assert widget.toolbar.isHidden() is False
+        assert widget.toolbar.open_btn.isHidden() is False
+        assert widget.toolbar.clear_btn.isHidden() is False
         assert widget.level_tree.isHidden() is False
         assert widget.status_widget.isHidden() is False
 
@@ -334,8 +334,20 @@ class TestLogViewerWidget:
         parsed = datetime.datetime.strptime(entry.timestamp, "%Y-%m-%d %H:%M:%S.%f")
         assert before <= parsed <= after + datetime.timedelta(seconds=1)
 
-    def test_load_log_file_rejects_directory_synchronously(self, viewer, tmp_path):
-        """Passing a directory to load_log_file emits file_load_error immediately."""
+    def test_load_log_file_rejects_directory_synchronously(
+        self, viewer, tmp_path, monkeypatch
+    ):
+        """Passing a directory emits file_load_error without a modal popup."""
+        from PySide6.QtWidgets import QMessageBox
+
+        modal_calls: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "warning",
+            lambda _parent, title, text: modal_calls.append((title, text)),
+        )
+
+        viewer.show()
         errors: list[str] = []
         started: list[str] = []
         viewer.file_load_error.connect(errors.append)
@@ -345,6 +357,8 @@ class TestLogViewerWidget:
         assert started == []
         assert len(errors) == 1
         assert "not a regular file" in errors[0].lower()
+        assert viewer.status_lbl.text() == errors[0]
+        assert modal_calls == []
 
     def test_load_log_file_and_shutdown_cleans_up_thread(self, viewer, tmp_path, qtbot):
         """Loading a valid file populates entries and shutdown() is safe."""
@@ -360,7 +374,7 @@ class TestLogViewerWidget:
 
         assert blocker.args == [2]
         assert viewer.table_model.rowCount() == 2
-        assert viewer.open_btn.isEnabled() is True
+        assert viewer.toolbar.open_btn.isEnabled() is True
 
         # Calling shutdown multiple times (e.g., on close + aboutToQuit) is safe
         viewer.shutdown()
@@ -386,33 +400,33 @@ class TestLogViewerWidget:
 
         default_h = viewer._default_row_height
         # Expand row 2 (the multi-line ERROR entry)
-        viewer._toggle_row_expansion(viewer.filter_model.index(2, 0))
+        viewer._row_heights.toggle_expansion(viewer.filter_model.index(2, 0))
         expanded_h = viewer.log_table.rowHeight(2)
         assert expanded_h > default_h
-        assert viewer._sized_proxy_rows == {2: 2}
+        assert viewer._row_heights._sized_proxy_rows == {2: 2}
 
         # Filter to ERROR -> expanded entry moves from visual row 2 to visual row 0
         viewer.filter_model.set_allowed_levels({"ERROR"})
         assert viewer.filter_model.rowCount() == 1
         assert viewer.log_table.rowHeight(0) > default_h
-        assert viewer._sized_proxy_rows == {0: 2}
+        assert viewer._row_heights._sized_proxy_rows == {0: 2}
 
         # Filter to INFO -> ERROR is hidden; all visible rows must be default height
         viewer.filter_model.set_allowed_levels({"INFO"})
         assert viewer.filter_model.rowCount() == 3
         for row in range(3):
             assert viewer.log_table.rowHeight(row) == default_h
-        assert viewer._sized_proxy_rows == {}
+        assert viewer._row_heights._sized_proxy_rows == {}
 
         # Clear filter -> row 2 is expanded again and row 0 stays default height
         viewer.filter_model.set_allowed_levels(None)
         assert viewer.log_table.rowHeight(0) == default_h
         assert viewer.log_table.rowHeight(2) > default_h
-        assert viewer._sized_proxy_rows == {2: 2}
+        assert viewer._row_heights._sized_proxy_rows == {2: 2}
 
         # Clear table resets tracking
         viewer.clear_table()
-        assert viewer._sized_proxy_rows == {}
+        assert viewer._row_heights._sized_proxy_rows == {}
 
     def test_expanded_row_height_resyncs_on_eviction(self, qtbot):
         """Ring-buffer eviction shifts tall row height to the entry's new row."""
@@ -426,9 +440,9 @@ class TestLogViewerWidget:
         widget.flush_pending_logs()
 
         default_h = widget._default_row_height
-        widget._toggle_row_expansion(widget.filter_model.index(5, 0))
+        widget._row_heights.toggle_expansion(widget.filter_model.index(5, 0))
         assert widget.log_table.rowHeight(5) > default_h
-        assert widget._sized_proxy_rows == {5: 5}
+        assert widget._row_heights._sized_proxy_rows == {5: 5}
 
         # Push 2 more entries -> evicts rows 0..1, shifting row 5 to row 3
         for i in range(2):
@@ -437,7 +451,7 @@ class TestLogViewerWidget:
             )
         widget.flush_pending_logs()
 
-        assert widget._sized_proxy_rows == {3: 3}
+        assert widget._row_heights._sized_proxy_rows == {3: 3}
         assert widget.log_table.rowHeight(3) > default_h
         assert widget.log_table.rowHeight(5) == default_h
 

@@ -8,7 +8,6 @@ from pathlib import Path
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
-    QModelIndex,
     QPoint,
     Qt,
     QTimer,
@@ -28,15 +27,12 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMenu,
     QMessageBox,
-    QPushButton,
     QScrollBar,
     QSplitter,
     QTableView,
@@ -47,9 +43,11 @@ from PySide6.QtWidgets import (
 
 from ..exporter import LogExporter
 from ..models import LogFilterModel, LogMetricsModel, LogTableModel
-from ..reader import LogFileReaderThread
 from ..theme import ColorInput
 from ..types import LogEntry, LogInput
+from .file_loader import _FileLoadController
+from .row_heights import _RowHeightSynchronizer
+from .toolbar import LogToolbar
 
 __all__ = ["LogViewerWidget"]
 
@@ -118,33 +116,33 @@ class LogViewerWidget(QWidget):
         """
         super().__init__(parent)
 
-        self._reader_thread: LogFileReaderThread | None = None
         self._auto_scroll: bool = True
         self._updating_view: bool = False
+        self._loading_file: bool = False
         self._pending_logs: list[LogEntry] = []
-        self._sized_proxy_rows: dict[int, int] = {}
 
         self._flush_timer = QTimer(self)
         self._flush_timer.setSingleShot(True)
         self._flush_timer.setInterval(16)  # Around 60 fps ui coalescing
         self._flush_timer.timeout.connect(self.flush_pending_logs)
 
-        self._filter_timer = QTimer(self)
-        self._filter_timer.setSingleShot(True)
-        self._filter_timer.setInterval(150)  # Debounce filter input
-        self._filter_timer.timeout.connect(self._apply_text_filter)
-
-        self._row_height_timer = QTimer(self)
-        self._row_height_timer.setSingleShot(True)
-        self._row_height_timer.setInterval(50)  # Debounce message column resize
-        self._row_height_timer.timeout.connect(self._on_row_height_timer_timeout)
-
         self.table_model = LogTableModel(self, max_entries=max_entries)
         self.metrics_model = LogMetricsModel(self)
         self.filter_model = LogFilterModel(self)
         self.filter_model.setSourceModel(self.table_model)
 
+        self._file_loader = _FileLoadController(self)
+
         self.init_ui()
+
+        self._row_heights = _RowHeightSynchronizer(
+            parent=self,
+            table_view=self.log_table,
+            table_model=self.table_model,
+            filter_model=self.filter_model,
+            default_row_height=self._default_row_height,
+        )
+
         self.setup_connections()
         self.setup_shortcuts()
 
@@ -176,46 +174,7 @@ class LogViewerWidget(QWidget):
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(6)
 
-        # -- Top bar --
-        self.toolbar_widget = QWidget(self)
-        self.top_bar_layout = QHBoxLayout(self.toolbar_widget)
-        self.top_bar_layout.setContentsMargins(0, 0, 0, 0)
-        self.top_bar_layout.setSpacing(8)
-
-        # Filter label
-        self.filter_lbl = QLabel("Filter:")
-        self.top_bar_layout.addWidget(self.filter_lbl)
-
-        # Search text/regex filter
-        self.filter_edit = QLineEdit(self)
-        self.filter_edit.setPlaceholderText(
-            "Type to filter log entries (supports regex)"
-        )
-        self.filter_edit.setToolTip(
-            "Type plain text or a regular expression to filter rows in real time."
-        )
-        self.filter_edit.setClearButtonEnabled(True)
-        self.top_bar_layout.addWidget(self.filter_edit)
-
-        # Load file
-        self.open_btn = QPushButton("Open", self)
-        self.open_btn.setToolTip(
-            "Asynchronously load and parse a .log, .txt, or .jsonl file."
-        )
-        self.top_bar_layout.addWidget(self.open_btn)
-
-        # Clear button
-        self.clear_btn = QPushButton("Clear", self)
-        self.clear_btn.setToolTip("Clear all log entries from the table.")
-        self.top_bar_layout.addWidget(self.clear_btn)
-
-        # Auto-scroll checkbox
-        self.autoscroll_check = QCheckBox("Auto-scroll", self)
-        self.autoscroll_check.setChecked(True)
-        self.autoscroll_check.setToolTip(
-            "Automatically scroll to show the latest log entry."
-        )
-        self.top_bar_layout.addWidget(self.autoscroll_check)
+        self._toolbar = LogToolbar(self)
 
         # -- Central Workspace --
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -283,37 +242,37 @@ class LogViewerWidget(QWidget):
         self.status_layout.addWidget(self.status_lbl, stretch=1)
         self.status_layout.addWidget(self.filter_status_lbl)
 
-        self.main_layout.addWidget(self.toolbar_widget)
+        self.main_layout.addWidget(self._toolbar)
         self.main_layout.addWidget(self.splitter, stretch=1)
         self.main_layout.addWidget(self.status_widget)
         self.setLayout(self.main_layout)
 
     def setup_connections(self) -> None:
-        """Connect signals and slots for UI interactions."""
-        self.clear_btn.clicked.connect(self.clear_table)
-        self.autoscroll_check.toggled.connect(self.set_auto_scroll)
-        self.filter_edit.textChanged.connect(self._on_filter_text_changed)
+        """Connect signals and slots across models, views, and UI collaborators."""
         self.log_table.customContextMenuRequested.connect(self._create_context_menu)
         self.log_received.connect(self.handle_log)
-        self.open_btn.clicked.connect(self._on_open_file_clicked)
-        self.log_table.doubleClicked.connect(self._toggle_row_expansion)
         self.metrics_model.checked_levels_changed.connect(
             self._on_checked_levels_changed
         )
         self.metrics_model.checked_origins_changed.connect(
             self._on_checked_origins_changed
         )
-
         self.log_table.verticalScrollBar().valueChanged.connect(
             self._check_smart_auto_scroll
         )
-        self.filter_model.layoutChanged.connect(self._on_proxy_rows_changed)
-        self.filter_model.modelReset.connect(self._on_proxy_rows_changed)
-        self.filter_model.rowsRemoved.connect(self._on_proxy_rows_changed)
-        self.filter_model.rowsInserted.connect(self._on_proxy_rows_changed)
-        self.log_table.horizontalHeader().sectionResized.connect(
-            self._on_header_section_resized
-        )
+
+        self.log_table.doubleClicked.connect(self._row_heights.toggle_expansion)
+
+        self._toolbar.filter_changed.connect(self.filter_text)
+        self._toolbar.open_requested.connect(self._on_open_file_clicked)
+        self._toolbar.clear_requested.connect(self.clear_table)
+        self._toolbar.auto_scroll_toggled.connect(self.set_auto_scroll)
+
+        self._file_loader.load_started.connect(self._on_file_load_started)
+        self._file_loader.chunk_ready.connect(self._ingest_batch)
+        self._file_loader.progress_message.connect(self._update_status_lbl)
+        self._file_loader.load_completed.connect(self._on_file_read_finished)
+        self._file_loader.load_error.connect(self._on_file_read_error)
 
     def setup_shortcuts(self) -> None:
         """
@@ -339,22 +298,27 @@ class LogViewerWidget(QWidget):
     @Slot()
     def _on_open_shortcut_activated(self) -> None:
         """Trigger the Open File dialog only when the Open button is active."""
-        if (
-            not self.toolbar_widget.isHidden()
-            and not self.open_btn.isHidden()
-            and self.open_btn.isEnabled()
-        ):
+        if self._toolbar.can_open_file:
             self._on_open_file_clicked()
+
+    # -------------------------------------------------------------------------
+    # Toolbar access & visibility
+    # -------------------------------------------------------------------------
+
+    @property
+    def toolbar(self) -> LogToolbar:
+        """Return the top ``LogToolbar`` widget."""
+        return self._toolbar
 
     @Slot(bool)
     def set_open_button_visible(self, visible: bool) -> None:
         """Show or hide the 'Open' log file button in the top toolbar."""
-        self.open_btn.setVisible(visible)
+        self._toolbar.set_open_button_visible(visible)
 
     @Slot(bool)
     def set_clear_button_visible(self, visible: bool) -> None:
         """Show or hide the 'Clear' button."""
-        self.clear_btn.setVisible(visible)
+        self._toolbar.set_clear_button_visible(visible)
 
     @Slot(bool)
     def set_sidebar_visible(self, visible: bool) -> None:
@@ -364,7 +328,7 @@ class LogViewerWidget(QWidget):
     @Slot(bool)
     def set_toolbar_visible(self, visible: bool) -> None:
         """Show or hide the entire top filter/action toolbar."""
-        self.toolbar_widget.setVisible(visible)
+        self._toolbar.setVisible(visible)
 
     @Slot(bool)
     def set_statusbar_visible(self, visible: bool) -> None:
@@ -423,6 +387,7 @@ class LogViewerWidget(QWidget):
     # Incoming Logs
     # =========================================================================
 
+    @Slot(object)
     def handle_log(self, log_record: LogInput) -> None:
         """Buffer an incoming log record and schedule a batched UI flush."""
         entry: LogEntry = LogEntry.from_object(log_record)
@@ -430,17 +395,46 @@ class LogViewerWidget(QWidget):
         if not self._flush_timer.isActive():
             self._flush_timer.start()
 
-    def _ingest_batch(self, batch: list[LogEntry]) -> None:
-        """Insert a batch into the table and keep sidebar metrics synced."""
-        evicted: list[LogEntry] = self.table_model.add_entries(batch)
-        if len(batch) >= self.table_model.max_entries:
-            kept = batch[-self.table_model.max_entries :]
-            self.metrics_model.clear_metrics()
-            self.metrics_model.increment_batch(kept)
-        else:
-            self.metrics_model.increment_batch(batch)
-            if evicted:
-                self.metrics_model.decrement_batch(evicted)
+    @Slot(list)
+    def _ingest_batch(
+        self, batch: list[LogEntry], *, emit_alerts: bool = False
+    ) -> None:
+        """
+        Insert a batch into models, refresh status, and auto-scroll the view.
+
+        Guards model mutations and scrolling with ``_updating_view`` so smart
+        auto-scroll ignores programmatic scrollbar growth.
+
+        Parameters
+        ----------
+        batch : list[LogEntry]
+            Log entries to append to the table and sidebar metrics models.
+        emit_alerts : bool, default=False
+            When ``True`` (live log flushes), emit ``alert_logged`` for every
+            ``ERROR`` or ``CRITICAL`` entry in ``batch``. Left ``False`` for
+            historical file-load chunks to avoid alert spam.
+        """
+        self._updating_view = True
+        try:
+            evicted: list[LogEntry] = self.table_model.add_entries(batch)
+            if len(batch) >= self.table_model.max_entries:
+                kept = batch[-self.table_model.max_entries :]
+                self.metrics_model.clear_metrics()
+                self.metrics_model.increment_batch(kept)
+            else:
+                self.metrics_model.increment_batch(batch)
+                if evicted:
+                    self.metrics_model.decrement_batch(evicted)
+
+            self._update_status()
+            if emit_alerts:
+                for entry in batch:
+                    if entry.level in ("ERROR", "CRITICAL"):
+                        self.alert_logged.emit(entry)
+            if self._auto_scroll:
+                self.log_table.scrollToBottom()
+        finally:
+            self._updating_view = False
 
     @Slot()
     def flush_pending_logs(self) -> None:
@@ -450,32 +444,18 @@ class LogViewerWidget(QWidget):
 
         batch = self._pending_logs[:]
         self._pending_logs.clear()
-
-        self._updating_view = True
-
-        try:
-            self._ingest_batch(batch)
-
-            self._update_status()
-            for entry in batch:
-                if entry.level in ("ERROR", "CRITICAL"):
-                    self.alert_logged.emit(entry)
-            if self._auto_scroll:
-                self.log_table.scrollToBottom()
-
-        finally:
-            self._updating_view = False
+        self._ingest_batch(batch, emit_alerts=True)
 
     def _update_status(self) -> None:
         """Update the status label with the current number of logs."""
         total = self.table_model.rowCount()
         filtered = self.filter_model.rowCount()
         if total == 0:
-            self.status_lbl.setText("No logs loaded")
+            self._update_status_lbl("No logs loaded")
         elif total == filtered:
-            self.status_lbl.setText(f"Showing all {total:,} logs")
+            self._update_status_lbl(f"Showing all {total:,} logs")
         else:
-            self.status_lbl.setText(f"Showing {filtered:,} of {total:,} logs")
+            self._update_status_lbl(f"Showing {filtered:,} of {total:,} logs")
 
     def add_marker(self, label: str = "Marker") -> None:
         """
@@ -502,10 +482,11 @@ class LogViewerWidget(QWidget):
     @Slot()
     def clear_table(self) -> None:
         """Stop any active file load and clear all log entries and metrics."""
-        self._stop_reader_thread()
-        self.open_btn.setEnabled(True)
+        self._file_loader.stop()
+        self._loading_file = False
+        self._toolbar.set_open_button_enabled(True)
         self._flush_timer.stop()
-        self._row_height_timer.stop()
+        self._row_heights.reset()
         self._pending_logs.clear()
         self.table_model.clear_entries()
         self.metrics_model.clear_metrics()
@@ -515,6 +496,7 @@ class LogViewerWidget(QWidget):
     def set_auto_scroll(self, enabled: bool) -> None:
         """Enable or disable auto-scrolling to the latest log entry."""
         self._auto_scroll = enabled
+        self._toolbar.set_auto_scroll(enabled)
         if enabled and self.filter_model.rowCount() > 0:
             self.log_table.scrollToBottom()
 
@@ -538,10 +520,10 @@ class LogViewerWidget(QWidget):
         max_value: int = scrollbar.maximum()
         if value >= max_value:
             if not self._auto_scroll:
-                self.autoscroll_check.setChecked(True)
+                self.set_auto_scroll(True)
         else:
             if self._auto_scroll:
-                self.autoscroll_check.setChecked(False)
+                self.set_auto_scroll(False)
 
     # =========================================================================
     # Filter
@@ -590,32 +572,6 @@ class LogViewerWidget(QWidget):
         """
         return self.metrics_model.set_origin_checked(origin, checked)
 
-    def _update_filter_status(self) -> None:
-        """Update the filter status label for active level, origin, and text filters."""
-        allowed_levels = self.filter_model._allowed_levels
-        if allowed_levels is None:
-            level_part = "Level Filter: All"
-        elif not allowed_levels:
-            level_part = "Level Filter: None"
-        else:
-            sorted_lvls = ", ".join(sorted(allowed_levels))
-            level_part = f"Level Filter: {sorted_lvls}"
-
-        parts = [level_part]
-
-        allowed_origins = self.filter_model._allowed_origins
-        if allowed_origins is not None:
-            if not allowed_origins:
-                parts.append("Origins: None")
-            else:
-                parts.append(f"Origins: {len(allowed_origins)} selected")
-
-        text_filter = self.filter_model._text_filter
-        if text_filter:
-            parts.append(f"Text: '{text_filter}'")
-
-        self.filter_status_lbl.setText(" | ".join(parts))
-
     @Slot(object)
     def _on_checked_levels_changed(self, allowed_levels: set[str] | None) -> None:
         """Update table filter and status label when sidebar checkboxes change."""
@@ -623,22 +579,12 @@ class LogViewerWidget(QWidget):
         self._update_filter_status()
         self._update_status()
 
-    @Slot(str)
-    def _on_filter_text_changed(self, _text: str) -> None:
-        """Restart the debounce timer when the user types in the filter box."""
-        self._filter_timer.start()
-
     @Slot(object)
     def _on_checked_origins_changed(self, allowed_origins: set[str] | None) -> None:
         """Update table filter and status label when sidebar origin checkboxes edit."""
         self.filter_model.set_allowed_origins(allowed_origins)
         self._update_filter_status()
         self._update_status()
-
-    @Slot()
-    def _apply_text_filter(self) -> None:
-        """Apply the current filter_edit text after the debounce delay."""
-        self.filter_text(self.filter_edit.text())
 
     # =========================================================================
     # Copy logs
@@ -787,14 +733,13 @@ class LogViewerWidget(QWidget):
 
         try:
             count = self.export_logs(file_path, visible_only=True)
-            self.status_lbl.setText(
+            self._update_status_lbl(
                 f"Exported {count:,} log(s) to {Path(file_path).name}"
             )
         except OSError as exc:
             err_msg = f"Failed to export logs: {exc}"
-            self.status_lbl.setText(err_msg)
-            if self.isVisible():
-                QMessageBox.warning(self, "Export Error", err_msg)
+            self._update_status_lbl(err_msg)
+            self._show_warning("Export Error", err_msg)
 
     @Slot()
     def _export_selected_rows(self) -> None:
@@ -820,103 +765,19 @@ class LogViewerWidget(QWidget):
 
         try:
             count: int = LogExporter.export(valid_entries, file_path)
-            self.status_lbl.setText(
+            self._update_status_lbl(
                 f"Exported {count:,} log(s) to {Path(file_path).name}"
             )
         except OSError as exc:
             err_msg = f"Failed to export logs: {exc}"
-            self.status_lbl.setText(err_msg)
-            if self.isVisible():
-                QMessageBox.warning(self, "Export Error", err_msg)
-
-    # =========================================================================
-    # Row expansion
-    # =========================================================================
-
-    @Slot(QModelIndex)
-    def _toggle_row_expansion(self, proxy_index: QModelIndex) -> None:
-        """Toggle a log row between full wrapped/multiline and single-line summary."""
-        if not proxy_index.isValid():
-            return
-
-        source_index: QModelIndex = self.filter_model.mapToSource(proxy_index)
-        source_row: int = source_index.row()
-        entry = self.table_model.get_entry(source_row)
-        if not entry:
-            return
-
-        proxy_row: int = proxy_index.row()
-        is_expanded = self.table_model.toggle_expansion(source_row)
-        if is_expanded:
-            self.log_table.resizeRowToContents(proxy_row)
-            self._sized_proxy_rows[proxy_row] = source_row
-        else:
-            self.log_table.setRowHeight(proxy_row, self._default_row_height)
-            self._sized_proxy_rows.pop(proxy_row, None)
-
-    @Slot(int, int, int)
-    def _on_header_section_resized(
-        self, logical_index: int, _old_size: int, _new_size: int
-    ) -> None:
-        """Debounce expanded row height recalculation when Message column resizes."""
-        if logical_index == LogTableModel.COL_MSG and self.table_model.expanded_rows:
-            self._row_height_timer.start()
-
-    @Slot()
-    def _on_proxy_rows_changed(self) -> None:
-        """Synchronize expanded row heights after proxy layout/filter/eviction edits."""
-        self._sync_expanded_row_heights(force_resize=False)
-
-    @Slot()
-    def _on_row_height_timer_timeout(self) -> None:
-        """Recompute heights for visible expanded rows after a column width resize."""
-        self._sync_expanded_row_heights(force_resize=True)
-
-    def _sync_expanded_row_heights(self, *, force_resize: bool = False) -> None:
-        """
-        Re-synchronize visual row heights with currently expanded source rows.
-
-        Runs in O(k) where k is the number of expanded rows, with an immediate
-        no-op fast path when no rows are expanded or previously resized.
-
-        Parameters
-        ----------
-        force_resize : bool, default=False
-            When ``True`` (e.g., after the Message column width changes),
-            recompute heights even for proxy rows whose source row did not move.
-        """
-        expanded_source_rows = self.table_model.expanded_rows
-        if not self._sized_proxy_rows and not expanded_source_rows:
-            return
-
-        row_count = self.filter_model.rowCount()
-        new_sized: dict[int, int] = {}
-        for source_row in expanded_source_rows:
-            source_idx = self.table_model.index(source_row, LogTableModel.COL_MSG)
-            proxy_idx = self.filter_model.mapFromSource(source_idx)
-            if proxy_idx.isValid():
-                new_sized[proxy_idx.row()] = source_row
-
-        # Fast path: mapping unchanged (e.g., live append at bottom)
-        if not force_resize and new_sized == self._sized_proxy_rows:
-            return
-
-        # Reset proxy rows that used to be tall but are no longer expanded
-        for old_row in self._sized_proxy_rows:
-            if old_row not in new_sized and 0 <= old_row < row_count:
-                self.log_table.setRowHeight(old_row, self._default_row_height)
-
-        # Resize only newly expanded/moved proxy rows (or all visible on width resize)
-        for proxy_row, source_row in new_sized.items():
-            if force_resize or self._sized_proxy_rows.get(proxy_row) != source_row:
-                self.log_table.resizeRowToContents(proxy_row)
-
-        self._sized_proxy_rows = new_sized
+            self._update_status_lbl(err_msg)
+            self._show_warning("Export Error", err_msg)
 
     # =========================================================================
     # File handling
     # =========================================================================
 
+    @Slot()
     def _on_open_file_clicked(self) -> None:
         """Open a file dialog and start background file loading."""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -947,95 +808,117 @@ class LogViewerWidget(QWidget):
             before loading the new file. When ``False`` (default), append
             entries to the existing table.
         """
-        path_obj = Path(file_path)
-        if not path_obj.exists():
-            msg = f"File {file_path} not found."
-            self.status_lbl.setText(msg)
-            self.file_load_error.emit(msg)
-            return
-
-        if not path_obj.is_file():
-            msg = f"Invalid path: '{file_path}' is not a regular file."
-            self.status_lbl.setText(msg)
-            self.file_load_error.emit(msg)
-            return
-
-        # Cancel any currently running reader thread (and optionally clear table)
-        if clear_existing:
-            self.clear_table()
-        else:
-            self._stop_reader_thread()
-
-        self.file_load_started.emit(str(path_obj))
-        self.status_lbl.setText(f"Loading {path_obj.name}...")
-        self.open_btn.setEnabled(False)
-
-        self._reader_thread = LogFileReaderThread(
-            path_obj,
-            chunk_size=500,
-            parent=self,
+        self._file_loader.load(
+            file_path,
             extra_levels=self.table_model.custom_level_names,
+            before_start=self.clear_table if clear_existing else None,
         )
 
-        self._reader_thread.chunk_ready.connect(self._on_file_chunk_ready)
-        self._reader_thread.progress_updated.connect(self._on_file_progress_updated)
-        self._reader_thread.finished_reading.connect(self._on_file_read_finished)
-        self._reader_thread.error_occurred.connect(self._on_file_read_error)
-        self._reader_thread.finished.connect(self._reader_thread.deleteLater)
-        self._reader_thread.start()
-
-    @Slot(list)
-    def _on_file_chunk_ready(self, entries: list[LogEntry]) -> None:
-        """Handle incoming batch of parsed LogEntry items from the reader thread."""
-        self._updating_view = True
-        try:
-            self._ingest_batch(entries)
-            self._update_status()
-            if self._auto_scroll:
-                self.log_table.scrollToBottom()
-        finally:
-            self._updating_view = False
-
-    @Slot(int, int)
-    def _on_file_progress_updated(self, lines_read: int, total_bytes: int) -> None:
-        """Update status bar with ongoing file load progress."""
-        kb = total_bytes / 1024.0
-        self.status_lbl.setText(f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)")
+    @Slot(str)
+    def _on_file_load_started(self, file_path: str) -> None:
+        """Update status, disable the Open button, and emit ``file_load_started``."""
+        self._loading_file = True
+        self._update_status_lbl(f"Loading {Path(file_path).name}...")
+        self._toolbar.set_open_button_enabled(False)
+        self.file_load_started.emit(file_path)
 
     @Slot(int)
     def _on_file_read_finished(self, total_entries: int) -> None:
-        """Re-enable the Open button and emit completion signal when done."""
-        self.open_btn.setEnabled(True)
+        """Re-enable Open, refresh status, and emit ``file_load_completed``."""
+        self._loading_file = False
+        self._toolbar.set_open_button_enabled(True)
         self._update_status()
         self.file_load_completed.emit(total_entries)
 
     @Slot(str)
     def _on_file_read_error(self, err_msg: str) -> None:
-        """Handle errors from the background file reader thread."""
-        self.open_btn.setEnabled(True)
-        self.status_lbl.setText(f"Error loading file: {err_msg}")
-        self.file_load_error.emit(err_msg)
-        if self.isVisible():
-            QMessageBox.warning(self, "Log File Read Error", err_msg)
+        """
+        Handle synchronous path validation errors and async background read errors.
 
-    def _stop_reader_thread(self) -> None:
-        """Disconnect and cleanly stop any active file reader thread."""
-        if self._reader_thread is not None:
-            thread = self._reader_thread
-            self._reader_thread = None
-            try:
-                thread.chunk_ready.disconnect(self._on_file_chunk_ready)
-                thread.progress_updated.disconnect(self._on_file_progress_updated)
-                thread.finished_reading.disconnect(self._on_file_read_finished)
-                thread.error_occurred.disconnect(self._on_file_read_error)
-            except RuntimeError:
-                pass
-            try:
-                if thread.isRunning():
-                    thread.cancel()
-                    thread.wait(2000)
-            except RuntimeError:
-                pass
+        Distinguishes between the two using ``_loading_file``:
+
+        - **Synchronous validation failure** (``_loading_file`` is ``False`` because
+          ``load_started`` never fired): updates the status bar and emits
+          ``file_load_error`` without popping a blocking modal ``QMessageBox`` so
+          programmatic callers passing an invalid path to a visible embedded widget
+          are not blocked by a dialog.
+        - **Asynchronous background read error** (``_loading_file`` is ``True``):
+          re-enables the Open button, updates the status bar with an error prefix,
+          emits ``file_load_error``, and shows a warning dialog if visible.
+        """
+        was_async_load = self._loading_file
+        self._loading_file = False
+
+        if not was_async_load:
+            # Validation failed before any thread started — keep non-modal.
+            self._update_status_lbl(err_msg)
+            self.file_load_error.emit(err_msg)
+            return
+
+        self._toolbar.set_open_button_enabled(True)
+        self._update_status_lbl(f"Error loading file: {err_msg}")
+        self.file_load_error.emit(err_msg)
+        self._show_warning("Log File Read Error", err_msg)
+
+    # -------------------------------------------------------------------------
+    # Status & dialogs
+    # -------------------------------------------------------------------------
+
+    def _show_warning(self, title: str, message: str) -> None:
+        """
+        Display a warning ``QMessageBox`` if the viewer is currently visible.
+
+        Parameters
+        ----------
+        title : str
+            Dialog window title.
+        message : str
+            Warning text to display.
+        """
+        if self.isVisible():
+            QMessageBox.warning(self, title, message)
+
+    @Slot(str)
+    def _update_status_lbl(self, text: str) -> None:
+        """
+        Update the status bar message label.
+
+        Parameters
+        ----------
+        text : str
+            Status text to display.
+        """
+        self.status_lbl.setText(text)
+
+    def _update_filter_status(self) -> None:
+        """Update the filter status label for active level, origin, and text filters."""
+        allowed_levels = self.filter_model._allowed_levels
+        if allowed_levels is None:
+            level_part = "Level Filter: All"
+        elif not allowed_levels:
+            level_part = "Level Filter: None"
+        else:
+            sorted_lvls = ", ".join(sorted(allowed_levels))
+            level_part = f"Level Filter: {sorted_lvls}"
+
+        parts = [level_part]
+
+        allowed_origins = self.filter_model._allowed_origins
+        if allowed_origins is not None:
+            if not allowed_origins:
+                parts.append("Origins: None")
+            else:
+                parts.append(f"Origins: {len(allowed_origins)} selected")
+
+        text_filter = self.filter_model._text_filter
+        if text_filter:
+            parts.append(f"Text: '{text_filter}'")
+
+        self.filter_status_lbl.setText(" | ".join(parts))
+
+    # -------------------------------------------------------------------------
+    # Shutdown
+    # -------------------------------------------------------------------------
 
     @Slot()
     def shutdown(self) -> None:
@@ -1047,10 +930,11 @@ class LogViewerWidget(QWidget):
         inside docks or tabs shut down cleanly before Qt teardown.
         """
         self._flush_timer.stop()
-        self._filter_timer.stop()
-        self._row_height_timer.stop()
-        self._stop_reader_thread()
-        self.open_btn.setEnabled(True)
+        self._toolbar.stop_timers()
+        self._row_heights.stop()
+        self._file_loader.stop()
+        self._loading_file = False
+        self._toolbar.set_open_button_enabled(True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure timers and background threads stop when the widget closes."""
