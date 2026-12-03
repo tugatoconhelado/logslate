@@ -8,6 +8,7 @@ from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtWidgets import QHeaderView, QTableView
 
 from logslate.models import LogFilterModel, LogTableModel
+from logslate.reader import LogParser
 from logslate.types import LogEntry
 from logslate.ui import LogToolbar
 from logslate.ui.file_loader import _FileLoadController
@@ -281,7 +282,7 @@ class TestFileLoadController:
         with qtbot.waitSignal(controller.load_completed, timeout=3000) as blocker:
             ok = controller.load(
                 log_file,
-                extra_levels={"AUDIT"},
+                parser=LogParser(extra_levels={"AUDIT"}),
                 before_start=lambda: events.append("before_start"),
             )
             assert ok is True

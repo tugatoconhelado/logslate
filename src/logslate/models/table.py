@@ -14,8 +14,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QFont
 
-from ..theme import ColorInput, _coerce_colors, _resolve_level_color
-from ..types import LogEntry, LogInput, LogSeverity
+from ..theme import ColorInput, _ColorResolver
+from ..types import LogEntry, LogInput
 
 _INVALID_INDEX = QModelIndex()
 
@@ -38,16 +38,33 @@ class LogTableModel(QAbstractTableModel):
     HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
 
     def __init__(
-        self, parent: QObject | None = None, max_entries: int = DEFAULT_MAX_ENTRIES
+        self,
+        parent: QObject | None = None,
+        max_entries: int = DEFAULT_MAX_ENTRIES,
+        *,
+        color_resolver: _ColorResolver | None = None,
     ) -> None:
+        """
+        Initialize the virtual log table model.
+
+        Parameters
+        ----------
+        parent : QObject | None, optional
+            Parent ``QObject``, by default ``None``.
+        max_entries : int, default=10_000
+            Maximum ring-buffer capacity (clamped to a minimum of ``10``).
+        color_resolver : _ColorResolver | None, optional
+            Optional shared color resolver. When ``None``, creates an isolated
+            resolver for standalone model usage.
+        """
         super().__init__(parent)
 
         self._max_entries: int = max(10, max_entries)
         self._entries: list[LogEntry] = []
         self._expanded_rows: set[int] = set()
-        self._dark_mode: bool = True
-        self._color_overrides: dict[str, QColor] = {}
-        self._custom_color_override: QColor | None = None
+        self._colors: _ColorResolver = (
+            color_resolver if color_resolver is not None else _ColorResolver()
+        )
 
         self._bold_font = QFont()
         self._bold_font.setBold(True)
@@ -60,11 +77,9 @@ class LogTableModel(QAbstractTableModel):
     @property
     def custom_level_names(self) -> frozenset[str]:
         """Return custom (non-standard) level names defined in color overrides."""
-        if not self._color_overrides:
-            return frozenset()
-        return frozenset(self._color_overrides.keys() - LogSeverity.STANDARD_LEVELS)
+        return self._colors.custom_level_names
 
-    def _emit_foreground_changed(self) -> None:
+    def refresh_colors(self) -> None:
         """Emit ``dataChanged`` for ``ForegroundRole`` across all rows."""
         if self._entries:
             top_left = self.index(0, 0)
@@ -82,10 +97,8 @@ class LogTableModel(QAbstractTableModel):
         dark : bool
             ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
         """
-        if self._dark_mode == dark:
-            return
-        self._dark_mode = dark
-        self._emit_foreground_changed()
+        if self._colors.set_dark_mode(dark):
+            self.refresh_colors()
 
     def set_colors(self, colors: ColorInput) -> None:
         """
@@ -97,16 +110,13 @@ class LogTableModel(QAbstractTableModel):
             Palette dataclass or mapping of severity names to colors. Levels
             omitted from ``colors`` continue using the active built-in palette.
         """
-        self._color_overrides, self._custom_color_override = _coerce_colors(colors)
-        self._emit_foreground_changed()
+        self._colors.set_colors(colors)
+        self.refresh_colors()
 
     def reset_colors(self) -> None:
         """Clear all color overrides and revert to the active built-in palette."""
-        if not self._color_overrides and self._custom_color_override is None:
-            return
-        self._color_overrides.clear()
-        self._custom_color_override = None
-        self._emit_foreground_changed()
+        if self._colors.reset_colors():
+            self.refresh_colors()
 
     # =========================================================================
     # QAbstractTableModel overrides
@@ -183,12 +193,7 @@ class LogTableModel(QAbstractTableModel):
                 return entry.message
 
         elif role == Qt.ItemDataRole.ForegroundRole:
-            return _resolve_level_color(
-                entry.level,
-                dark=self._dark_mode,
-                overrides=self._color_overrides,
-                custom_override=self._custom_color_override,
-            )
+            return self._colors.resolve(entry.level)
 
         elif role == Qt.ItemDataRole.FontRole and col == self.COL_LVL:
             return self._bold_font

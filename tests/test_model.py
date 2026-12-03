@@ -8,8 +8,8 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
-from logslate.models import LogTableModel
-from logslate.theme import LogColors
+from logslate.models import LogMetricsModel, LogTableModel
+from logslate.theme import LogColors, _ColorResolver
 from logslate.types import LogEntry
 
 
@@ -318,28 +318,28 @@ class TestLogFilterModel:
         """Test that an unfiltered proxy model shows all source rows."""
         assert filter_model.rowCount() == len(sample_entries)
 
-    def test_set_level_filter(self, filter_model, sample_entries):
+    def test_set_allowed_levels_filtering_and_reset(self, filter_model, sample_entries):
         """Test filtering rows by specific severity levels and resetting."""
-        filter_model.set_level_filter("INFO")
+        filter_model.set_allowed_levels({"INFO"})
         assert filter_model.rowCount() == 2
 
-        filter_model.set_level_filter("ERROR")
+        filter_model.set_allowed_levels({"ERROR"})
         assert filter_model.rowCount() == 1
         assert (
             filter_model.data(filter_model.index(0, LogTableModel.COL_MSG))
             == "Connection refused redis"
         )
 
-        filter_model.set_level_filter("CRITICAL")
+        filter_model.set_allowed_levels({"CRITICAL"})
         assert filter_model.rowCount() == 0
 
-        # Resetting with "TOTAL" or None should restore all rows
-        filter_model.set_level_filter("TOTAL")
+        # Resetting with None should restore all rows
+        filter_model.set_allowed_levels(None)
         assert filter_model.rowCount() == len(sample_entries)
 
-        filter_model.set_level_filter("WARNING")
+        filter_model.set_allowed_levels({"WARNING"})
         assert filter_model.rowCount() == 1
-        filter_model.set_level_filter(None)
+        filter_model.set_allowed_levels(None)
         assert filter_model.rowCount() == len(sample_entries)
 
     def test_set_text_filter_case_insensitive(self, filter_model, sample_entries):
@@ -394,7 +394,7 @@ class TestLogFilterModel:
     def test_combined_level_and_text_filter(self, filter_model):
         """Test that level filter and text filter work together (AND logic)."""
         # Both rows 0 and 4 have level="INFO", but only row 4 mentions "Database"
-        filter_model.set_level_filter("INFO")
+        filter_model.set_allowed_levels({"INFO"})
         filter_model.set_text_filter("Database")
         assert filter_model.rowCount() == 1
         assert (
@@ -406,6 +406,29 @@ class TestLogFilterModel:
         """Test that set_allowed_levels normalizes lowercase names and aliases."""
         filter_model.set_allowed_levels({"info", "warn"})
         assert filter_model.rowCount() == 3
+
+    def test_readonly_filter_properties(self, filter_model):
+        """Public properties expose immutable snapshots of active filter state."""
+        assert filter_model.allowed_levels is None
+        assert filter_model.allowed_origins is None
+        assert filter_model.text_filter == ""
+
+        filter_model.set_allowed_levels({"info", "warn"})
+        filter_model.set_allowed_origins({"auth_service"})
+        filter_model.set_text_filter("redis")
+
+        assert isinstance(filter_model.allowed_levels, frozenset)
+        assert filter_model.allowed_levels == frozenset({"INFO", "WARNING"})
+        assert isinstance(filter_model.allowed_origins, frozenset)
+        assert filter_model.allowed_origins == frozenset({"auth_service"})
+        assert filter_model.text_filter == "redis"
+
+        filter_model.set_allowed_levels(None)
+        filter_model.set_allowed_origins(None)
+        filter_model.set_text_filter("")
+        assert filter_model.allowed_levels is None
+        assert filter_model.allowed_origins is None
+        assert filter_model.text_filter == ""
 
 
 class TestLogMetricsModelFixes:
@@ -565,3 +588,65 @@ class TestLogColors:
         light_map, _ = LogColors.light().to_qcolor_map()
         assert info_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
         assert count_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
+
+    def test_color_resolver_cache_and_invalidation(self):
+        """_ColorResolver caches lookups and invalidates on theme/color mutations."""
+        resolver = _ColorResolver()
+        assert resolver.dark_mode is True
+        assert resolver.custom_level_names == frozenset()
+
+        # First lookup populates cache; repeated lookup hits cached QColor
+        dark_info = resolver.resolve("INFO")
+        assert "INFO" in resolver._cache
+        assert resolver.resolve("INFO") is dark_info
+
+        # Same dark_mode is a no-op (returns False and keeps cache)
+        assert resolver.set_dark_mode(True) is False
+        assert "INFO" in resolver._cache
+
+        # Switching to light mode invalidates cache and returns updated QColor
+        assert resolver.set_dark_mode(False) is True
+        assert resolver._cache == {}
+        light_info = resolver.resolve("INFO")
+        assert light_info != dark_info
+
+        # set_colors clears cache and exposes custom_level_names
+        resolver.set_colors(LogColors(info="#112233", extra={"AUDIT": "#778899"}))
+        assert resolver._cache == {}
+        assert resolver.custom_level_names == frozenset({"AUDIT"})
+        assert resolver.resolve("INFO") == QColor("#112233")
+        assert resolver.resolve("AUDIT") == QColor("#778899")
+
+        # reset_colors clears overrides & cache; second reset is a no-op
+        assert resolver.reset_colors() is True
+        assert resolver._cache == {}
+        assert resolver.custom_level_names == frozenset()
+        assert resolver.resolve("INFO") == light_info
+        assert resolver.reset_colors() is False
+
+    def test_shared_color_resolver_repaints_both_models(self):
+        """Mutating a shared _ColorResolver and refreshing repaints both models."""
+        resolver = _ColorResolver()
+        table = LogTableModel(color_resolver=resolver)
+        metrics = LogMetricsModel(color_resolver=resolver)
+
+        table.add_entry(LogEntry(timestamp="10:00:00", level="INFO", message="Hi"))
+        data_changed_calls: list[list[int]] = []
+        table.dataChanged.connect(
+            lambda _tl, _br, roles: data_changed_calls.append(list(roles))
+        )
+
+        # Mutate shared resolver once and refresh both models
+        resolver.set_colors(LogColors(info="#336699"))
+        table.refresh_colors()
+        metrics.refresh_colors()
+
+        assert len(data_changed_calls) == 1
+        assert Qt.ItemDataRole.ForegroundRole in data_changed_calls[0]
+        table_idx = table.index(0, LogTableModel.COL_MSG)
+        assert table.data(table_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
+            "#336699"
+        )
+        info_item, count_item = metrics._metrics_items["INFO"]
+        assert info_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")
+        assert count_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")

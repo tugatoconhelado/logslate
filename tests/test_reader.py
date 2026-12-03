@@ -12,23 +12,15 @@ from logslate.reader import LogFileReaderThread, LogParser
 from logslate.types import LogEntry
 
 
-@pytest.fixture(autouse=True)
-def _reset_custom_patterns():
-    """Ensure user-registered LogParser patterns never leak between tests."""
-    LogParser.clear_patterns()
-    yield
-    LogParser.clear_patterns()
-
-
 class TestLogParser:
-    """Unit tests for LogParser multi-format line parsing."""
+    """Unit tests for instance-scoped LogParser multi-format line parsing."""
 
     @pytest.mark.parametrize("line", ["", "\n", "\r\n", "   \t  \n"])
     def test_empty_and_whitespace_lines_return_none(self, line: str):
-        assert LogParser.parse_line(line) is None
+        assert LogParser().parse_line(line) is None
 
     def test_level_first_with_colon_in_message(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00 - INFO - redis: connection refused"
         )
         assert entry is not None
@@ -38,7 +30,7 @@ class TestLogParser:
         assert entry.message == "redis: connection refused"
 
     def test_level_first_with_dash_in_message(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00 - INFO - auth_service - User login"
         )
         assert entry is not None
@@ -48,7 +40,7 @@ class TestLogParser:
         assert entry.message == "auth_service - User login"
 
     def test_level_first_with_level_word_in_message(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00 - INFO - error: something failed"
         )
         assert entry is not None
@@ -57,7 +49,7 @@ class TestLogParser:
         assert entry.message == "error: something failed"
 
     def test_origin_first_python_logging_and_exporter_format(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00,123 - app.worker - WARNING - Disk 90% full"
         )
         assert entry is not None
@@ -67,7 +59,7 @@ class TestLogParser:
         assert entry.message == "Disk 90% full"
 
     def test_origin_starting_with_level_prefix_not_misclassified(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00 - info_service - ERROR - Upstream timeout"
         )
         assert entry is not None
@@ -76,7 +68,7 @@ class TestLogParser:
         assert entry.message == "Upstream timeout"
 
     def test_origin_first_colon_delimiters(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00 app.auth: ERROR: Invalid token"
         )
         assert entry is not None
@@ -86,7 +78,7 @@ class TestLogParser:
 
     def test_unstructured_sentence_after_timestamp_falls_back(self):
         line = "2024-06-01 10:00:00 Connection error occurred"
-        entry, is_cont = LogParser._parse_line_with_kind(line)
+        entry, is_cont = LogParser()._parse_line_with_kind(line)
         assert entry is not None
         assert is_cont is True
         assert entry.timestamp == ""
@@ -94,7 +86,7 @@ class TestLogParser:
         assert entry.message == line
 
     def test_loguru_default_pipe_format(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00.123 | INFO     | my_module:func:42 - Hello world"
         )
         assert entry is not None
@@ -104,7 +96,7 @@ class TestLogParser:
         assert entry.message == "Hello world"
 
     def test_loguru_pipe_format_with_module_angle_brackets_and_custom_level(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00.123 | AUDIT    | __main__:<module>:42 - Vault opened"
         )
         assert entry is not None
@@ -113,7 +105,7 @@ class TestLogParser:
         assert entry.message == "Vault opened"
 
     def test_loguru_pipe_format_without_origin(self):
-        entry = LogParser.parse_line(
+        entry = LogParser().parse_line(
             "2024-06-01 10:00:00.123 | INFO | User logged in - ok"
         )
         assert entry is not None
@@ -122,7 +114,8 @@ class TestLogParser:
         assert entry.message == "User logged in - ok"
 
     def test_iso8601_and_bracketed_timestamp_formats(self):
-        iso_entry = LogParser.parse_line(
+        parser = LogParser()
+        iso_entry = parser.parse_line(
             "2024-06-01T10:00:00.123Z WARN High latency detected"
         )
         assert iso_entry is not None
@@ -130,7 +123,7 @@ class TestLogParser:
         assert iso_entry.level == "WARNING"
         assert iso_entry.message == "High latency detected"
 
-        bracket_entry = LogParser.parse_line(
+        bracket_entry = parser.parse_line(
             "2024-06-01 10:00:00 [AUDIT] Accessed secret key"
         )
         assert bracket_entry is not None
@@ -139,7 +132,7 @@ class TestLogParser:
         assert bracket_entry.message == "Accessed secret key"
 
     def test_level_only_bracket_format(self):
-        entry, is_cont = LogParser._parse_line_with_kind("[ERROR] Connection failed")
+        entry, is_cont = LogParser()._parse_line_with_kind("[ERROR] Connection failed")
         assert entry is not None
         assert is_cont is False
         assert entry.timestamp == ""
@@ -147,18 +140,16 @@ class TestLogParser:
         assert entry.message == "Connection failed"
 
     def test_extra_levels_recognized_without_delimiters(self):
-        level_first = LogParser.parse_line(
-            "2024-06-01 10:00:00 - AUDIT - User exported report",
-            extra_levels={"audit"},
+        level_first = LogParser(extra_levels={"audit"}).parse_line(
+            "2024-06-01 10:00:00 - AUDIT - User exported report"
         )
         assert level_first is not None
         assert level_first.level == "AUDIT"
         assert level_first.origin == ""
         assert level_first.message == "User exported report"
 
-        origin_first = LogParser.parse_line(
-            "2024-06-01 10:00:00 - sec.service - AUDIT - Key rotated",
-            extra_levels={"AUDIT"},
+        origin_first = LogParser(extra_levels={"AUDIT"}).parse_line(
+            "2024-06-01 10:00:00 - sec.service - AUDIT - Key rotated"
         )
         assert origin_first is not None
         assert origin_first.level == "AUDIT"
@@ -166,6 +157,7 @@ class TestLogParser:
         assert origin_first.message == "Key rotated"
 
     def test_flat_json_line_and_malformed_json_fallback(self):
+        parser = LogParser()
         line = json.dumps(
             {
                 "timestamp": "2024-06-01 10:00:00",
@@ -174,7 +166,7 @@ class TestLogParser:
                 "message": "Pool nearly exhausted",
             }
         )
-        entry, is_cont = LogParser._parse_line_with_kind(line)
+        entry, is_cont = parser._parse_line_with_kind(line)
         assert entry is not None
         assert is_cont is False
         assert entry.timestamp == "2024-06-01 10:00:00"
@@ -182,12 +174,13 @@ class TestLogParser:
         assert entry.origin == "db.pool"
         assert entry.message == "Pool nearly exhausted"
 
-        bad_json, bad_cont = LogParser._parse_line_with_kind("{not valid json}")
+        bad_json, bad_cont = parser._parse_line_with_kind("{not valid json}")
         assert bad_json is not None
         assert bad_cont is True
         assert bad_json.message == "{not valid json}"
 
     def test_loguru_serialized_json_with_and_without_exception(self):
+        parser = LogParser()
         plain_payload = json.dumps(
             {
                 "text": "2024-06-01 10:00:00 | INFO | app:run:10 - Started\n",
@@ -200,7 +193,7 @@ class TestLogParser:
                 },
             }
         )
-        entry = LogParser.parse_line(plain_payload)
+        entry = parser.parse_line(plain_payload)
         assert entry is not None
         assert entry.timestamp == "2024-06-01 10:00:00.000000+00:00"
         assert entry.level == "INFO"
@@ -227,34 +220,40 @@ class TestLogParser:
                 },
             }
         )
-        exc_entry = LogParser.parse_line(exc_payload)
+        exc_entry = parser.parse_line(exc_payload)
         assert exc_entry is not None
         assert exc_entry.level == "ERROR"
         assert "Failed | ZeroDivisionError: division by zero" in exc_entry.message
         assert "Traceback (most recent call last):" in exc_entry.message
 
-    def test_custom_pattern_registration_precedence_and_clear(self):
-        LogParser.register_pattern(
-            r"^CUSTOM\s+(?P<level>\w+)\s+\[(?P<origin>[^\]]+)\]\s+(?P<message>.*)$"
+    def test_custom_patterns_precedence_and_instance_isolation(self):
+        parser_a = LogParser(
+            custom_patterns=[
+                r"^CUSTOM\s+(?P<level>\w+)\s+\[(?P<origin>[^\]]+)\]\s+(?P<message>.*)$",
+            ]
         )
-        entry = LogParser.parse_line("CUSTOM ERR [net.io] Socket closed")
+        entry = parser_a.parse_line("CUSTOM ERR [net.io] Socket closed")
         assert entry is not None
         assert entry.level == "ERROR"
         assert entry.origin == "net.io"
         assert entry.message == "Socket closed"
 
-        # Compiled pattern registered later takes higher precedence
-        LogParser.register_pattern(
-            re.compile(r"^CUSTOM\s+(?P<level>\w+)\s+(?P<message>.*)$")
+        # Earlier custom pattern in sequence takes precedence over later ones
+        parser_b = LogParser(
+            custom_patterns=[
+                re.compile(r"^CUSTOM\s+(?P<level>\w+)\s+(?P<message>.*)$"),
+                r"^CUSTOM\s+(?P<level>\w+)\s+\[(?P<origin>[^\]]+)\]\s+(?P<message>.*)$",
+            ]
         )
-        override = LogParser.parse_line("CUSTOM WARN [net.io] Socket closed")
+        override = parser_b.parse_line("CUSTOM WARN [net.io] Socket closed")
         assert override is not None
         assert override.level == "WARNING"
         assert override.origin == ""
         assert override.message == "[net.io] Socket closed"
 
-        LogParser.clear_patterns()
-        fallback, is_cont = LogParser._parse_line_with_kind(
+        # Separate default LogParser instance has zero leakage from parser_a/parser_b
+        default_parser = LogParser()
+        fallback, is_cont = default_parser._parse_line_with_kind(
             "CUSTOM ERR [net.io] Socket closed"
         )
         assert fallback is not None
@@ -262,7 +261,7 @@ class TestLogParser:
         assert fallback.level == "INFO"
 
     def test_unstructured_fallback_preserves_indentation(self):
-        entry, is_cont = LogParser._parse_line_with_kind("    result = 1 / 0\n")
+        entry, is_cont = LogParser()._parse_line_with_kind("    result = 1 / 0\n")
         assert entry is not None
         assert is_cont is True
         assert entry.message == "    result = 1 / 0"
@@ -277,7 +276,7 @@ class TestLogParser:
         ],
     )
     def test_empty_message_structured_lines(self, line: str, expected_level: str):
-        entry, is_cont = LogParser._parse_line_with_kind(line)
+        entry, is_cont = LogParser()._parse_line_with_kind(line)
         assert entry is not None
         assert is_cont is False
         assert entry.level == expected_level
@@ -289,14 +288,18 @@ class TestLogFileReaderThread:
 
     @staticmethod
     def _run_reader(
-        qtbot, file_path: Path, chunk_size: int = 500
+        qtbot,
+        file_path: Path,
+        chunk_size: int = 500,
+        *,
+        parser: LogParser | None = None,
     ) -> tuple[list[list[LogEntry]], list[tuple[int, int]], list[int], list[str]]:
         chunks: list[list[LogEntry]] = []
         progress: list[tuple[int, int]] = []
         finished: list[int] = []
         errors: list[str] = []
 
-        reader = LogFileReaderThread(file_path, chunk_size=chunk_size)
+        reader = LogFileReaderThread(file_path, chunk_size=chunk_size, parser=parser)
         reader.chunk_ready.connect(chunks.append)
         reader.progress_updated.connect(lambda n, b: progress.append((n, b)))
         reader.finished_reading.connect(finished.append)
@@ -386,11 +389,15 @@ class TestLogFileReaderThread:
             ("ERROR", "Second"),
         ]
 
-        LogParser.register_pattern(r"^(?P<level>INFO|ERROR): (?P<message>.*)$")
+        custom_parser = LogParser(
+            custom_patterns=[r"^(?P<level>INFO|ERROR): (?P<message>.*)$"]
+        )
         custom_file = tmp_path / "custom.log"
         custom_file.write_text("INFO: Boot\nERROR: Halted\n", encoding="utf-8")
 
-        chunks2, _, finished2, errors2 = self._run_reader(qtbot, custom_file)
+        chunks2, _, finished2, errors2 = self._run_reader(
+            qtbot, custom_file, parser=custom_parser
+        )
         assert errors2 == []
         assert finished2 == [2]
         entries2 = [e for batch in chunks2 for e in batch]
@@ -543,10 +550,10 @@ class TestLogFileReaderThread:
         log_file = tmp_path / "boom.log"
         log_file.write_text("2024-06-01 10:00:00 - INFO - Hello\n", encoding="utf-8")
 
-        def _boom(line: str, **_kwargs):
+        def _boom(self, line: str):
             raise RuntimeError("parser exploded")
 
-        monkeypatch.setattr(LogParser, "_parse_line_with_kind", staticmethod(_boom))
+        monkeypatch.setattr(LogParser, "_parse_line_with_kind", _boom)
 
         _, _, finished, errors = self._run_reader(qtbot, log_file)
         assert finished == []

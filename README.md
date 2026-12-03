@@ -161,10 +161,13 @@ viewer.set_colors(LogColors.light())
 viewer.set_colors({"INFO": "#2563eb", "AUDIT": "#7c3aed"})
 viewer.reset_colors()  # Return to automatic light/dark palette detection
 
-# Register a custom log file regex pattern for LogFileReaderThread
-LogParser.register_pattern(
-    r"^(?P<timestamp>\S+)\s+(?P<origin>\S+)\s+(?P<level>\w+):\s+(?P<message>.*)$"
+# Parse custom log file formats with an isolated LogParser instance
+parser = LogParser(
+    custom_patterns=[
+        r"^(?P<timestamp>\S+)\s+(?P<origin>\S+)\s+(?P<level>\w+):\s+(?P<message>.*)$"
+    ]
 )
+viewer.load_log_file("app.log", parser=parser)
 ```
 
 ---

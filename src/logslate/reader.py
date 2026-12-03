@@ -15,9 +15,8 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from pathlib import Path
-from typing import ClassVar
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -105,14 +104,14 @@ def _compile_builtin_patterns(
 
 class LogParser:
     """
-    Multi-format parser converting raw log lines into ``LogEntry`` objects.
+    Instance-scoped multi-format parser converting raw lines into ``LogEntry``.
 
     Lines are evaluated in priority order:
 
     1. **JSON / NDJSON:** Standard flat JSON objects and Loguru serialized JSON
        lines (``logger.add(..., serialize=True)``).
-    2. **User-registered patterns:** Custom regular expressions registered via
-       ``register_pattern()`` (most recently registered first).
+    2. **Instance custom patterns:** Regular expressions supplied via
+       ``custom_patterns`` (evaluated in the order provided).
     3. **Built-in structured patterns:**
        - Loguru pipe format:
          ``YYYY-MM-DD HH:MM:SS.mmm | LEVEL | module:func:line - Message``
@@ -127,24 +126,44 @@ class LogParser:
     4. **Unstructured fallback:** Any other non-blank line becomes an ``INFO``
        entry with an empty timestamp, flagged as a continuation candidate when
        streaming files.
-
-    Notes
-    -----
-    Custom severity level names (such as those configured via
-    ``LogColors(extra={...})``) can be supplied via ``extra_levels`` and are
-    cached in memory via ``functools.lru_cache``.
     """
 
-    # User-registered regex patterns (evaluated before built-in patterns)
-    _CUSTOM_PATTERNS: ClassVar[list[re.Pattern[str]]] = []
-
-    @classmethod
-    def _parse_line_with_kind(
-        cls,
-        line: str,
+    def __init__(
+        self,
         *,
-        extra_levels: frozenset[str] = frozenset(),
-    ) -> tuple[LogEntry | None, bool]:
+        extra_levels: Collection[str] | None = None,
+        custom_patterns: Sequence[str | re.Pattern[str]] = (),
+    ) -> None:
+        """
+        Initialize a parser instance with optional custom levels and regexes.
+
+        Parameters
+        ----------
+        extra_levels : Collection[str] | None, optional
+            Custom severity level names (e.g., ``{"AUDIT"}``) to recognize in
+            built-in timestamped patterns without brackets or pipe delimiters.
+        custom_patterns : Sequence[str | re.Pattern[str]], optional
+            Ordered sequence of custom regular expressions evaluated before
+            built-in patterns. Each pattern may define any subset of the named
+            groups ``(?P<timestamp>...)``, ``(?P<level>...)``,
+            ``(?P<origin>...)``, and ``(?P<message>...)``. String patterns are
+            compiled with ``re.IGNORECASE``.
+        """
+        self._extra_levels: frozenset[str] = (
+            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
+            if extra_levels
+            else frozenset()
+        )
+        self._custom_patterns: tuple[re.Pattern[str], ...] = tuple(
+            re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else pattern
+            for pattern in custom_patterns
+        )
+        self._patterns: tuple[re.Pattern[str], ...] = (
+            *self._custom_patterns,
+            *_compile_builtin_patterns(self._extra_levels),
+        )
+
+    def _parse_line_with_kind(self, line: str) -> tuple[LogEntry | None, bool]:
         """
         Parse a single log line and indicate whether it is a continuation line.
 
@@ -152,8 +171,6 @@ class LogParser:
         ----------
         line : str
             Raw line read from a log file (may include trailing line endings).
-        extra_levels : frozenset[str], optional
-            Normalized custom severity names recognized in built-in patterns.
 
         Returns
         -------
@@ -167,12 +184,11 @@ class LogParser:
         if not stripped.strip():
             return None, False
 
-        json_entry = cls._parse_json_line(stripped)
+        json_entry = self._parse_json_line(stripped)
         if json_entry is not None:
             return json_entry, False
 
-        builtin_patterns = _compile_builtin_patterns(extra_levels)
-        for pattern in (*cls._CUSTOM_PATTERNS, *builtin_patterns):
+        for pattern in self._patterns:
             match = pattern.match(stripped)
             if match:
                 groups = match.groupdict()
@@ -203,13 +219,7 @@ class LogParser:
             True,
         )
 
-    @classmethod
-    def parse_line(
-        cls,
-        line: str,
-        *,
-        extra_levels: Collection[str] | None = None,
-    ) -> LogEntry | None:
+    def parse_line(self, line: str) -> LogEntry | None:
         """
         Parse a single log line into a ``LogEntry``.
 
@@ -217,9 +227,6 @@ class LogParser:
         ----------
         line : str
             Raw string line read from a log file.
-        extra_levels : Collection[str] | None, optional
-            Optional custom severity level names (e.g., ``{"AUDIT"}``) to
-            recognize without brackets or pipe delimiters.
 
         Returns
         -------
@@ -227,39 +234,11 @@ class LogParser:
             Parsed ``LogEntry`` instance, or ``None`` if the line is empty or
             contains only whitespace.
         """
-        normalized_extra = (
-            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
-            if extra_levels
-            else frozenset()
-        )
-        entry, _ = cls._parse_line_with_kind(line, extra_levels=normalized_extra)
+        entry, _ = self._parse_line_with_kind(line)
         return entry
 
-    @classmethod
-    def register_pattern(cls, pattern: str | re.Pattern[str]) -> None:
-        """
-        Register a custom regex pattern evaluated before built-in patterns.
-
-        Parameters
-        ----------
-        pattern : str | re.Pattern[str]
-            Regular expression containing any subset of the named groups
-            ``(?P<timestamp>...)``, ``(?P<level>...)``, ``(?P<origin>...)``,
-            and ``(?P<message>...)``. String patterns are compiled with
-            ``re.IGNORECASE``.
-        """
-        compiled = (
-            re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else pattern
-        )
-        cls._CUSTOM_PATTERNS.insert(0, compiled)
-
-    @classmethod
-    def clear_patterns(cls) -> None:
-        """Remove all user-registered custom regex patterns."""
-        cls._CUSTOM_PATTERNS.clear()
-
-    @classmethod
-    def _parse_json_line(cls, stripped: str) -> LogEntry | None:
+    @staticmethod
+    def _parse_json_line(stripped: str) -> LogEntry | None:
         """
         Attempt to parse a JSON / NDJSON log line.
 
@@ -349,7 +328,7 @@ class LogFileReaderThread(QThread):
         chunk_size: int = 500,
         parent: QObject | None = None,
         *,
-        extra_levels: Collection[str] | None = None,
+        parser: LogParser | None = None,
     ) -> None:
         """
         Initialize the log file reader thread.
@@ -363,19 +342,15 @@ class LogFileReaderThread(QThread):
             (clamped to a minimum of ``10``).
         parent : QObject | None, optional
             Optional Qt parent object.
-        extra_levels : Collection[str] | None, optional
-            Optional custom severity level names recognized by ``LogParser``
-            for this file read.
+        parser : LogParser | None, optional
+            Optional ``LogParser`` instance used to parse lines. Defaults to a
+            standard ``LogParser()`` when ``None``.
         """
         super().__init__(parent)
         self._file_path = Path(file_path)
         self._chunk_size = max(10, chunk_size)
         self._is_cancelled = False
-        self._extra_levels: frozenset[str] = (
-            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
-            if extra_levels
-            else frozenset()
-        )
+        self._parser: LogParser = parser if parser is not None else LogParser()
 
     def cancel(self) -> None:
         """
@@ -430,9 +405,7 @@ class LogFileReaderThread(QThread):
                     lines_read += 1
                     total_bytes_read += len(line.encode("utf-8", errors="replace"))
 
-                    entry, is_continuation = LogParser._parse_line_with_kind(
-                        line, extra_levels=self._extra_levels
-                    )
+                    entry, is_continuation = self._parser._parse_line_with_kind(line)
                     if entry is None:
                         continue
 

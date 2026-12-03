@@ -26,6 +26,29 @@ class LogFilterModel(QSortFilterProxyModel):
         self._allowed_origins: set[str] | None = None
         self._compiled_regex: re.Pattern[str] | None = None
 
+    @property
+    def allowed_levels(self) -> frozenset[str] | None:
+        """Return a read-only snapshot of allowed severity levels, or ``None``."""
+        return (
+            frozenset(self._allowed_levels)
+            if self._allowed_levels is not None
+            else None
+        )
+
+    @property
+    def allowed_origins(self) -> frozenset[str] | None:
+        """Return a read-only snapshot of allowed origin names, or ``None``."""
+        return (
+            frozenset(self._allowed_origins)
+            if self._allowed_origins is not None
+            else None
+        )
+
+    @property
+    def text_filter(self) -> str:
+        """Return the active text or regex filter string."""
+        return self._text_filter
+
     def set_text_filter(self, text: str, use_regex: bool = True) -> None:
         """
         Update the filter text or regex pattern and invalidate current filter.
@@ -78,13 +101,6 @@ class LogFilterModel(QSortFilterProxyModel):
             return
         self._allowed_levels = normalized
         self.invalidate()
-
-    def set_level_filter(self, level: str | None) -> None:
-        """Single-level convenience filter (kept for backwards compatibility)."""
-        if not level or level.upper() == "TOTAL":
-            self.set_allowed_levels(None)
-        else:
-            self.set_allowed_levels({level.upper()})
 
     def set_allowed_origins(self, origins: set[str] | None) -> None:
         """Filter rows to only the specified set of origins (or None to show all)."""
