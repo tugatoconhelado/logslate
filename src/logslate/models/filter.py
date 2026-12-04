@@ -25,6 +25,7 @@ class LogFilterModel(QSortFilterProxyModel):
         self._allowed_levels: set[str] | None = None
         self._allowed_origins: set[str] | None = None
         self._compiled_regex: re.Pattern[str] | None = None
+        self._literal_needle: str = ""
 
     @property
     def allowed_levels(self) -> frozenset[str] | None:
@@ -58,7 +59,9 @@ class LogFilterModel(QSortFilterProxyModel):
         text : str
             Text string or regular expression pattern.
         use_regex : bool, default=True
-            Whether to treat text as a regular expression.
+            Whether to treat ``text`` as a regular expression. When ``False``
+            (or when ``text`` is an invalid regex), case-insensitive literal
+            substring matching is used without regex compilation.
         """
         if self._text_filter == text and self._use_regex == use_regex:
             return  # No change
@@ -68,15 +71,18 @@ class LogFilterModel(QSortFilterProxyModel):
 
         if not text:
             self._compiled_regex = None
-
+            self._literal_needle = ""
         elif use_regex:
             try:
                 self._compiled_regex = re.compile(text, re.IGNORECASE)
+                self._literal_needle = ""
             except re.error:
                 # Fallback to literal match if regex is incomplete or invalid
-                self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
+                self._compiled_regex = None
+                self._literal_needle = text.casefold()
         else:
-            self._compiled_regex = re.compile(re.escape(text), re.IGNORECASE)
+            self._compiled_regex = None
+            self._literal_needle = text.casefold()
 
         self.invalidate()
 
@@ -115,7 +121,7 @@ class LogFilterModel(QSortFilterProxyModel):
         source_parent: QModelIndex | QPersistentModelIndex,
     ) -> bool:
         """
-        Evaluate severity level, module origin, and regex filter for a source row.
+        Evaluate severity level, module origin, and text/regex filter for a source row.
 
         Parameters
         ----------
@@ -152,12 +158,18 @@ class LogFilterModel(QSortFilterProxyModel):
             return True
 
         rx = self._compiled_regex
-        if rx is None:
-            return True
+        if rx is not None:
+            return bool(
+                rx.search(entry.message)
+                or rx.search(entry.origin)
+                or rx.search(entry.timestamp)
+                or rx.search(entry.level)
+            )
 
-        return bool(
-            rx.search(entry.message)
-            or rx.search(entry.origin)
-            or rx.search(entry.timestamp)
-            or rx.search(entry.level)
+        needle = self._literal_needle
+        return (
+            needle in entry.message.casefold()
+            or needle in entry.origin.casefold()
+            or needle in entry.timestamp.casefold()
+            or needle in entry.level.casefold()
         )

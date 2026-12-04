@@ -255,6 +255,35 @@ class TestLogTableModel:
         with pytest.raises(TypeError):
             LogTableModel(None, 50)  # ty: ignore[too-many-positional-arguments]
 
+    def test_format_preview_fast_path_and_edge_cases(self):
+        """Default 1-line preview avoids splitlines() and handles edge cases."""
+
+        class _NoSplitlinesStr(str):
+            def splitlines(self, keepends: bool = False) -> list[str]:
+                raise AssertionError("splitlines() should not be called on hot path")
+
+        # Hot path: single-line, trailing newline, and multi-line with \n
+        assert LogTableModel.format_preview(_NoSplitlinesStr("Single line")) == (
+            "Single line"
+        )
+        assert LogTableModel.format_preview(_NoSplitlinesStr("Single\n")) == "Single\n"
+        assert LogTableModel.format_preview(
+            _NoSplitlinesStr("Line 1\nLine 2\nLine 3")
+        ) == ("Line 1   [+2 lines]")
+        assert LogTableModel.format_preview(_NoSplitlinesStr("Line 1\nLine 2\n")) == (
+            "Line 1   [+1 lines]"
+        )
+
+        # Edge cases: CRLF, lone CR, and multi-line limit > 1
+        assert LogTableModel.format_preview("Line 1\r\nLine 2\r\nLine 3") == (
+            "Line 1   [+2 lines]"
+        )
+        assert LogTableModel.format_preview("Line 1\r\n") == "Line 1\r\n"
+        assert LogTableModel.format_preview("A\nB\nC\nD", max_lines=2) == (
+            "A\nB\n... [+2 more lines — double-click to expand]"
+        )
+        assert LogTableModel.format_preview("A\nB", max_lines=2) == "A\nB"
+
 
 def _find_child_pair(metrics_model: LogMetricsModel, root_row: int, label: str):
     """Find ``(label_item, count_item)`` under ``root_row`` (0=TOTAL, 1=ORIGINS)."""
@@ -422,17 +451,37 @@ class TestLogFilterModel:
         assert filter_model.rowCount() == 1
 
     def test_set_text_filter_literal_mode(self, table_model, filter_model):
-        """Test that use_regex=False escapes regex metacharacters."""
+        """use_regex=False uses plain case-folded substring matching without regex."""
         table_model.add_entry(
             LogEntry(
                 timestamp="2024-06-01 10:00:05",
                 level="INFO",
+                origin="auth.OAuth",
                 message="Literal regex chars (a|b) .*",
             )
         )
-        # With use_regex=False, ".*" should only match the literal string ".*"
+        # With use_regex=False, ".*" matches literally and skips regex compilation
         filter_model.set_text_filter(".*", use_regex=False)
+        assert filter_model._compiled_regex is None
         assert filter_model.rowCount() == 1
+
+        # Case-insensitive substring matches across origin, timestamp, and level
+        filter_model.set_text_filter("auth.oauth", use_regex=False)
+        assert filter_model._compiled_regex is None
+        assert filter_model.rowCount() == 1
+
+        filter_model.set_text_filter("10:00:05", use_regex=False)
+        assert filter_model.rowCount() == 1
+
+        # Invalid regex also falls back to literal substring without compiling regex
+        filter_model.set_text_filter("(a|b", use_regex=True)
+        assert filter_model._compiled_regex is None
+        assert filter_model.rowCount() == 1
+
+        # Switching back to valid regex compiles regex and clears literal fast path
+        filter_model.set_text_filter(r"redis|memory", use_regex=True)
+        assert filter_model._compiled_regex is not None
+        assert filter_model.rowCount() == 2
 
     def test_combined_level_and_text_filter(self, filter_model):
         """Test that level filter and text filter work together (AND logic)."""
