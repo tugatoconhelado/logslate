@@ -349,12 +349,14 @@ class TestFileLoadController:
         controller = _FileLoadController(chunk_size=10)
         events: list[str] = []
         chunks: list[list[LogEntry]] = []
-        progress: list[tuple[int, int]] = []
+        progress: list[tuple[int, int, int]] = []
         progress_messages: list[str] = []
 
         controller.load_started.connect(lambda p: events.append(f"started:{p}"))
         controller.chunk_ready.connect(chunks.append)
-        controller.progress_updated.connect(lambda lns, b: progress.append((lns, b)))
+        controller.progress_updated.connect(
+            lambda lns, b, t: progress.append((lns, b, t))
+        )
         controller.progress_message.connect(progress_messages.append)
 
         with qtbot.waitSignal(controller.load_completed, timeout=3000) as blocker:
@@ -372,8 +374,10 @@ class TestFileLoadController:
         flat_entries = [entry for chunk in chunks for entry in chunk]
         assert [e.level for e in flat_entries] == ["AUDIT", "INFO"]
         assert len(progress) >= 1
+        assert progress[-1][2] == log_file.stat().st_size
         assert len(progress_messages) == len(progress)
         assert "Loading file..." in progress_messages[0]
+        assert "%" in progress_messages[0]
 
         # stop() when idle is safe and idempotent
         controller.stop()

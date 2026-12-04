@@ -388,6 +388,42 @@ class TestLogParser:
         assert entries[2].level == "INFO"
         assert entries[2].message == "Recovered"
 
+    def test_keep_raw_defaults_false_and_is_opt_in(self):
+        """LogParser drops entry.raw by default and preserves it when keep_raw=True."""
+        flat_json = json.dumps({"level": "INFO", "message": "Flat"})
+        loguru_json = json.dumps(
+            {
+                "text": "2024-06-01 10:00:00 | INFO | app:run:1 - Hi\n",
+                "record": {
+                    "time": {"repr": "2024-06-01 10:00:00"},
+                    "level": {"name": "INFO"},
+                    "name": "app",
+                    "message": "Hi",
+                    "exception": None,
+                },
+            }
+        )
+        lines = [
+            "Plain unstructured line\n",
+            "2024-06-01 10:00:00 - INFO - Regex line\n",
+            flat_json + "\n",
+            loguru_json + "\n",
+        ]
+
+        # Default: keep_raw=False drops raw across all formats
+        default_entries = list(LogParser().parse_lines(lines))
+        assert len(default_entries) == 4
+        assert all(e.raw is None for e in default_entries)
+
+        # Opt-in: keep_raw=True preserves raw string / parsed JSON dict
+        kept_entries = list(LogParser(keep_raw=True).parse_lines(lines))
+        assert len(kept_entries) == 4
+        assert kept_entries[0].raw == "Plain unstructured line"
+        assert kept_entries[1].raw == "2024-06-01 10:00:00 - INFO - Regex line"
+        assert kept_entries[2].raw == {"level": "INFO", "message": "Flat"}
+        assert isinstance(kept_entries[3].raw, dict)
+        assert kept_entries[3].raw["record"]["message"] == "Hi"
+
 
 class TestLogFileReaderThread:
     """Integration tests for asynchronous LogFileReaderThread file reading."""
@@ -399,15 +435,15 @@ class TestLogFileReaderThread:
         chunk_size: int = 500,
         *,
         parser: LogParser | None = None,
-    ) -> tuple[list[list[LogEntry]], list[tuple[int, int]], list[int], list[str]]:
+    ) -> tuple[list[list[LogEntry]], list[tuple[int, int, int]], list[int], list[str]]:
         chunks: list[list[LogEntry]] = []
-        progress: list[tuple[int, int]] = []
+        progress: list[tuple[int, int, int]] = []
         finished: list[int] = []
         errors: list[str] = []
 
         reader = LogFileReaderThread(file_path, chunk_size=chunk_size, parser=parser)
         reader.chunk_ready.connect(chunks.append)
-        reader.progress_updated.connect(lambda n, b: progress.append((n, b)))
+        reader.progress_updated.connect(lambda n, b, t: progress.append((n, b, t)))
         reader.finished_reading.connect(finished.append)
         reader.error_occurred.connect(errors.append)
 
@@ -585,6 +621,9 @@ class TestLogFileReaderThread:
         assert finished == [25]
         assert [len(batch) for batch in chunks] == [10, 10, 5]
         assert len(progress) == 3
+        expected_size = log_file.stat().st_size
+        assert all(total == expected_size for _, _, total in progress)
+        assert progress[-1] == (25, expected_size, expected_size)
 
     def test_cancel_stops_reading_and_suppresses_finished_reading(
         self, tmp_path: Path, qtbot

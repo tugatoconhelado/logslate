@@ -7,6 +7,7 @@ through ``LogParser`` in background chunks without blocking the Qt event loop.
 
 from __future__ import annotations
 
+import io
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -28,8 +29,8 @@ class LogFileReaderThread(QThread):
     ----------
     chunk_ready : Signal(list)
         Emitted periodically with a ``list[LogEntry]`` batch.
-    progress_updated : Signal(int, int)
-        Emitted with ``(lines_read, total_bytes_read)`` after each chunk.
+    progress_updated : Signal(int, int, int)
+        Emitted with ``(lines_read, bytes_read, total_bytes)`` after each chunk.
     finished_reading : Signal(int)
         Emitted when reading completes with the total number of entries parsed.
     error_occurred : Signal(str)
@@ -37,7 +38,7 @@ class LogFileReaderThread(QThread):
     """
 
     chunk_ready = Signal(list)
-    progress_updated = Signal(int, int)
+    progress_updated = Signal(int, int, int)
     finished_reading = Signal(int)
     error_occurred = Signal(str)
 
@@ -106,23 +107,26 @@ class LogFileReaderThread(QThread):
             )
             return
 
-        total_bytes_read = 0
         lines_read = 0
         total_entries = 0
         chunk: list[LogEntry] = []
 
         try:
+            file_size = self._file_path.stat().st_size
             with self._file_path.open(
                 "r", encoding="utf-8", errors="replace"
             ) as file_handle:
+                buf = file_handle.buffer
+                bytes_pos = (
+                    buf.tell if isinstance(buf, io.BufferedIOBase) else (lambda: 0)
+                )
 
                 def _iter_lines() -> Iterator[str]:
-                    nonlocal lines_read, total_bytes_read
+                    nonlocal lines_read
                     for line in file_handle:
                         if self._should_stop():
                             break
                         lines_read += 1
-                        total_bytes_read += len(line.encode("utf-8", errors="replace"))
                         yield line
 
                 for entry in self._parser.parse_lines(_iter_lines()):
@@ -132,13 +136,13 @@ class LogFileReaderThread(QThread):
                     total_entries += 1
                     if len(chunk) >= self._chunk_size:
                         self.chunk_ready.emit(list(chunk))
-                        self.progress_updated.emit(lines_read, total_bytes_read)
+                        self.progress_updated.emit(lines_read, bytes_pos(), file_size)
                         chunk.clear()
 
                 # Emit final chunk if non-empty
                 if chunk and not self._should_stop():
                     self.chunk_ready.emit(list(chunk))
-                    self.progress_updated.emit(lines_read, total_bytes_read)
+                    self.progress_updated.emit(lines_read, bytes_pos(), file_size)
                     chunk.clear()
 
         except PermissionError:

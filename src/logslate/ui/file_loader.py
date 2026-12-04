@@ -29,8 +29,8 @@ class _FileLoadController(QObject):
         Emitted with the validated file path string before reading begins.
     chunk_ready : Signal(list)
         Emitted with each parsed chunk of ``LogEntry`` objects.
-    progress_updated : Signal(int, int)
-        Emitted with ``(lines_read, total_bytes)`` progress updates.
+    progress_updated : Signal(int, int, int)
+        Emitted with ``(lines_read, bytes_read, total_bytes)`` progress updates.
     progress_message : Signal(str)
         Emitted with a formatted human-readable progress string for status bars.
     load_completed : Signal(int)
@@ -43,7 +43,7 @@ class _FileLoadController(QObject):
 
     load_started = Signal(str)
     chunk_ready = Signal(list)
-    progress_updated = Signal(int, int)
+    progress_updated = Signal(int, int, int)
     progress_message = Signal(str)
     load_completed = Signal(int)
     load_error = Signal(str)
@@ -181,16 +181,24 @@ class _FileLoadController(QObject):
             return
         self.chunk_ready.emit(entries)
 
-    @Slot(int, int)
-    def _on_thread_progress(self, lines_read: int, total_bytes: int) -> None:
+    @Slot(int, int, int)
+    def _on_thread_progress(
+        self, lines_read: int, bytes_read: int, total_bytes: int
+    ) -> None:
         """Forward raw and formatted progress updates from the active reader thread."""
         if self.sender() is not self._reader_thread:
             return
-        self.progress_updated.emit(lines_read, total_bytes)
-        kb = total_bytes / 1024.0
-        self.progress_message.emit(
-            f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)"
-        )
+        self.progress_updated.emit(lines_read, bytes_read, total_bytes)
+        kb = bytes_read / 1024.0
+        if total_bytes > 0:
+            pct = min(100, int(bytes_read * 100 / total_bytes))
+            self.progress_message.emit(
+                f"Loading file... {pct}% ({lines_read:,} lines, {kb:,.1f} KB)"
+            )
+        else:
+            self.progress_message.emit(
+                f"Loading file... ({lines_read:,} lines, {kb:,.1f} KB)"
+            )
 
     @Slot(int)
     def _on_thread_finished(self, total_entries: int) -> None:

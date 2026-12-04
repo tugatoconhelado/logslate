@@ -313,9 +313,18 @@ class LogTableModel(QAbstractTableModel):
             Original message if within ``max_lines``, otherwise a truncated
             preview indicating how many lines are hidden.
         """
+        limit = cls.MAX_DEFAULT_LINES if max_lines is None else max_lines
+        if limit == 1 and "\r" not in message:
+            first_nl = message.find("\n")
+            if first_nl == -1:
+                return message
+            total_lines = message.count("\n") + (0 if message.endswith("\n") else 1)
+            if total_lines <= 1:
+                return message
+            return f"{message[:first_nl]}   [+{total_lines - 1} lines]"
+
         if "\n" not in message and "\r" not in message:
             return message
-        limit = cls.MAX_DEFAULT_LINES if max_lines is None else max_lines
         lines = message.splitlines()
         if len(lines) <= limit:
             return message

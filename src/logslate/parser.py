@@ -160,6 +160,7 @@ class LogParser:
         *,
         extra_levels: Collection[str] | None = None,
         custom_patterns: Sequence[str | re.Pattern[str]] = (),
+        keep_raw: bool = False,
     ) -> None:
         """
         Initialize a parser instance with optional custom levels and regexes.
@@ -175,7 +176,12 @@ class LogParser:
             groups ``(?P<timestamp>...)``, ``(?P<level>...)``,
             ``(?P<origin>...)``, and ``(?P<message>...)``. String patterns are
             compiled with ``re.IGNORECASE``.
+        keep_raw : bool, default=False
+            Whether to retain the original raw line or parsed JSON dict on
+            ``LogEntry.raw``. Defaults to ``False`` to roughly halve memory
+            usage when reading large log files.
         """
+        self._keep_raw: bool = keep_raw
         normalized_extra: frozenset[str] = (
             frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
             if extra_levels
@@ -213,7 +219,7 @@ class LogParser:
                     level=level,
                     message=msg,
                     origin=origin,
-                    raw=stripped,
+                    raw=stripped if self._keep_raw else None,
                     is_continuation=False,
                 )
 
@@ -222,7 +228,7 @@ class LogParser:
             timestamp="",
             level=LogSeverity.INFO,
             message=stripped,
-            raw=stripped,
+            raw=stripped if self._keep_raw else None,
             is_continuation=True,
         )
 
@@ -267,8 +273,7 @@ class LogParser:
         if pending is not None:
             yield pending.to_entry(continuations)
 
-    @staticmethod
-    def _parse_json_line(stripped: str) -> _ParsedLine | None:
+    def _parse_json_line(self, stripped: str) -> _ParsedLine | None:
         """
         Attempt to parse a JSON / NDJSON log line.
 
@@ -317,7 +322,7 @@ class LogParser:
                 level=str(lvl_name) if lvl_name is not None else LogSeverity.INFO,
                 origin=str(rec.get("name") or ""),
                 message=msg,
-                raw=data,
+                raw=data if self._keep_raw else None,
             )
 
         # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)
@@ -327,5 +332,5 @@ class LogParser:
             level=entry.level,
             message=entry.message,
             origin=entry.origin,
-            raw=entry.raw,
+            raw=entry.raw if self._keep_raw else None,
         )
