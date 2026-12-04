@@ -428,12 +428,9 @@ class LogViewerWidget(QWidget):
             evicted: list[LogEntry] = self.table_model.add_entries(batch)
             if len(batch) >= self.table_model.max_entries:
                 kept = batch[-self.table_model.max_entries :]
-                self.metrics_model.clear_metrics()
-                self.metrics_model.increment_batch(kept)
+                self.metrics_model.replace_all(kept)
             else:
-                self.metrics_model.increment_batch(batch)
-                if evicted:
-                    self.metrics_model.decrement_batch(evicted)
+                self.metrics_model.update_counts(added=batch, removed=evicted)
 
             self._update_status()
             if emit_alerts:
@@ -692,7 +689,7 @@ class LogViewerWidget(QWidget):
         dict[str, int]
             Dictionary mapping severity name to integer count.
         """
-        return self.metrics_model.get_all_counts()
+        return self.metrics_model.level_counts
 
     def _collect_visible_entries(self) -> list[LogEntry]:
         """Collect all ``LogEntry`` objects currently passing active filters."""

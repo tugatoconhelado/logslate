@@ -61,15 +61,13 @@ class TestLogViewerWidget:
 
         viewer.flush_pending_logs()
         # Uncheck INFO (2 entries in sample_entries are INFO)
-        info_item, _ = viewer.metrics_model._metrics_items["INFO"]
-        info_item.setCheckState(Qt.CheckState.Unchecked)
+        assert viewer.set_level_checked("INFO", False) is True
         assert viewer.filter_model.rowCount() == 3
         assert viewer.status_lbl.text() == "Showing 3 of 5 logs"
         assert "INFO" not in viewer.filter_status_lbl.text()
 
         # Re-check TOTAL to restore all levels
-        total_item, _ = viewer.metrics_model._metrics_items["TOTAL"]
-        total_item.setCheckState(Qt.CheckState.Checked)
+        assert viewer.set_level_checked("TOTAL", True) is True
         assert viewer.filter_model.rowCount() == 5
         assert viewer.filter_status_lbl.text() == "Level Filter: All"
         assert viewer.status_lbl.text() == "Showing all 5 logs"
@@ -247,6 +245,19 @@ class TestLogViewerWidget:
         assert len(alerts) == 1
         assert alerts[0].level == "ERROR"
 
+    def test_alert_logged_triggers_for_direct_lowercase_or_alias_entries(self, viewer):
+        """Directly constructed lowercase/alias error entries trigger alert_logged."""
+        alerts: list[LogEntry] = []
+        viewer.alert_logged.connect(alerts.append)
+
+        viewer.handle_log(LogEntry(timestamp="10:00:00", level="error", message="Err"))
+        viewer.handle_log(
+            LogEntry(timestamp="10:00:01", level="fatal", message="Crash")
+        )
+        viewer.flush_pending_logs()
+
+        assert [e.level for e in alerts] == ["ERROR", "CRITICAL"]
+
     def test_add_marker_inserts_marker_entry(self, viewer):
         """Test that add_marker inserts a session marker row."""
         viewer.add_marker("Scan #1")
@@ -265,13 +276,11 @@ class TestLogViewerWidget:
         viewer.flush_pending_logs()
 
         # sample_entries has 5 logs; 1 is from "auth_service"
-        auth_item, _ = viewer.metrics_model._origin_items["auth_service"]
-        auth_item.setCheckState(Qt.CheckState.Unchecked)
+        assert viewer.set_origin_checked("auth_service", False) is True
         assert viewer.filter_model.rowCount() == 4
 
         # Re-check ORIGINS root item to restore all origins
-        origins_root, _ = viewer.metrics_model._origin_items["ORIGINS"]
-        origins_root.setCheckState(Qt.CheckState.Checked)
+        assert viewer.set_origin_checked("ORIGINS", True) is True
         assert viewer.filter_model.rowCount() == 5
 
     def test_open_shortcut_is_widget_scoped_and_respects_visibility(
@@ -486,7 +495,10 @@ class TestLogViewerWidget:
         ) == QColor("#123456")
 
         # Sidebar AUDIT item also uses the configured color
-        audit_item, _ = widget.metrics_model._metrics_items["AUDIT"]
+        total_root = widget.metrics_model.item(0, 0)
+        assert total_root is not None
+        audit_item = total_root.child(total_root.rowCount() - 1, 0)
+        assert audit_item is not None and audit_item.text() == "AUDIT"
         assert audit_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#7c3aed")
 
     def test_set_colors_slot_and_palette_change_auto_adaptation(self, viewer):
@@ -587,9 +599,78 @@ class TestLogViewerWidget:
         widget.flush_pending_logs()
 
         assert widget.table_model.rowCount() == 10
-        assert "GHOST" not in widget.metrics_model._metrics_items
-        assert "ghost_mod" not in widget.metrics_model._origin_items
-        assert widget.metrics_model._origin_counts["live_mod"] == 10
+        assert "GHOST" not in widget.get_metrics_summary()
+        origins_root = widget.metrics_model.item(1, 0)
+        assert origins_root is not None
+        assert origins_root.rowCount() == 1
+        assert origins_root.child(0, 0).text() == "live_mod"
+        assert origins_root.child(0, 1).text() == "10"
+
+    def test_large_batch_overflow_preserves_origin_filter(self, qtbot):
+        """Overflowing max_entries in one batch preserves active origin checkboxes."""
+        widget = LogViewerWidget(max_entries=10)
+        qtbot.addWidget(widget)
+
+        widget.handle_log(
+            LogEntry(timestamp="10:00:00", level="INFO", origin="svc_a", message="A0")
+        )
+        widget.handle_log(
+            LogEntry(timestamp="10:00:00", level="INFO", origin="svc_b", message="B0")
+        )
+        widget.flush_pending_logs()
+
+        assert widget.set_origin_checked("svc_a", False) is True
+        assert widget.filter_model.rowCount() == 1
+
+        # Push 15 entries in a single batch (5 evicted old_svc, 5 svc_a, 5 svc_b kept)
+        for i in range(5):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:01",
+                    level="INFO",
+                    origin="old_svc",
+                    message=f"O{i}",
+                )
+            )
+        for i in range(5):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:02", level="INFO", origin="svc_a", message=f"A{i}"
+                )
+            )
+        for i in range(5):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:03", level="INFO", origin="svc_b", message=f"B{i}"
+                )
+            )
+        widget.flush_pending_logs()
+
+        assert widget.table_model.rowCount() == 10
+        origins_root = widget.metrics_model.item(1, 0)
+        assert origins_root is not None
+        origin_labels = [
+            origins_root.child(i, 0).text() for i in range(origins_root.rowCount())
+        ]
+        assert "old_svc" not in origin_labels
+        assert widget.metrics_model.checked_origins == {"svc_b"}
+        assert widget.filter_model.rowCount() == 5
+
+        # Also verify when ORIGINS root itself is Unchecked before an overflow batch
+        assert widget.set_origin_checked("ORIGINS", False) is True
+        for i in range(12):
+            widget.handle_log(
+                LogEntry(
+                    timestamp="10:00:04",
+                    level="INFO",
+                    origin="new_svc",
+                    message=f"N{i}",
+                )
+            )
+        widget.flush_pending_logs()
+
+        assert widget.metrics_model.checked_origins == set()
+        assert widget.filter_model.rowCount() == 0
 
     def test_filter_status_label_and_public_checkbox_and_export_helpers(
         self, viewer, sample_entries, tmp_path

@@ -35,7 +35,7 @@ _LEVEL_ALIASES: frozenset[str] = frozenset(
 _PATTERN_LOGURU_PIPE: re.Pattern[str] = re.compile(
     rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
     r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
-    r"(?:(?P<origin>\S+)\s+-(?:\s+|$))?(?P<message>.*)$",
+    r"(?:(?P<origin>\S*[:.]\S*)\s+-(?:\s+|$))?(?P<message>.*)$",
     re.IGNORECASE,
 )
 
@@ -72,6 +72,12 @@ def _build_origin_first_pattern(levels_alt: str) -> re.Pattern[str]:
     )
 
 
+def _build_level_only_pattern(levels_alt: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"^\[(?P<level>{levels_alt})\](?:\s+|$)(?P<message>.*)$", re.IGNORECASE
+    )
+
+
 @functools.lru_cache(maxsize=16)
 def _compile_builtin_patterns(
     extra_levels: frozenset[str],
@@ -98,7 +104,7 @@ def _compile_builtin_patterns(
         _PATTERN_LOGURU_PIPE,
         _build_level_first_pattern(levels_alt),
         _build_origin_first_pattern(levels_alt),
-        _PATTERN_LEVEL_ONLY,
+        _build_level_only_pattern(levels_alt),
     )
 
 
@@ -256,10 +262,11 @@ class LogParser:
             Parsed ``LogEntry`` if ``stripped`` is a valid JSON object, or
             ``None`` otherwise.
         """
-        if not (stripped.startswith("{") and stripped.endswith("}")):
+        candidate = stripped.strip()
+        if not (candidate.startswith("{") and candidate.endswith("}")):
             return None
         try:
-            data = json.loads(stripped)
+            data = json.loads(candidate)
         except json.JSONDecodeError:
             return None
 
@@ -294,7 +301,6 @@ class LogParser:
 
         # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)
         entry = LogEntry.from_object(data)
-        entry.level = LogSeverity.normalize(entry.level)
         return entry
 
 

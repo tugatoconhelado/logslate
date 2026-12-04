@@ -71,7 +71,7 @@ class TestLogExporter:
         )
         assert (
             LogExporter.format_text_line(no_origin)
-            == "2024-06-01 10:00:00 - WARN - No origin\n"
+            == "2024-06-01 10:00:00 - WARNING - No origin\n"
         )
 
         no_ts = LogEntry(timestamp="", level="ERROR", message="Only level")

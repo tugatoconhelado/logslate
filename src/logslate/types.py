@@ -23,9 +23,17 @@ class LogSeverity:
     CRITICAL = "CRITICAL"
     MARKER = "MARKER"
 
-    STANDARD_LEVELS: ClassVar[frozenset[str]] = frozenset(
-        {TRACE, DEBUG, INFO, SUCCESS, WARNING, ERROR, CRITICAL, MARKER}
+    DEFAULT_LEVELS: ClassVar[tuple[str, ...]] = (
+        TRACE,
+        DEBUG,
+        INFO,
+        SUCCESS,
+        WARNING,
+        ERROR,
+        CRITICAL,
     )
+
+    STANDARD_LEVELS: ClassVar[frozenset[str]] = frozenset((*DEFAULT_LEVELS, MARKER))
 
     # Synonyms/aliases and standard Python/Loguru integer level numbers
     _ALIASES: ClassVar[dict[str | int, str]] = {
@@ -61,6 +69,8 @@ class LogSeverity:
             ``level`` is ``None`` or blank).
         """
         if level is None:
+            return cls.INFO
+        if isinstance(level, bool):
             return cls.INFO
         if isinstance(level, int):
             if level in cls._ALIASES:
@@ -116,6 +126,10 @@ class LogEntry:
     message: str
     origin: str = ""
     raw: Any = None
+
+    def __post_init__(self) -> None:
+        """Normalize `self.level`."""
+        self.level = LogSeverity.normalize(self.level)
 
     @staticmethod
     def _first_present(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> object:
@@ -200,6 +214,9 @@ class LogEntry:
 
             elif obj.exc_text:
                 msg = f"{msg}\n{obj.exc_text}" if msg else str(obj.exc_text)
+
+            if obj.stack_info:
+                msg = f"{msg}\n{obj.stack_info}" if msg else str(obj.stack_info)
 
             return cls(timestamp=ts, level=level, origin=origin, message=msg, raw=None)
 
