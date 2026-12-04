@@ -8,7 +8,7 @@ from loguru import logger
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from logslate import LogColors, LogViewerWidget, QtLoguruSink
+from logslate import LogColors, LogViewerConfig, LogViewerWidget, QtLoguruSink
 
 
 def main() -> int:
@@ -17,7 +17,7 @@ def main() -> int:
     app.setStyle("Fusion")
 
     viewer = LogViewerWidget(
-        colors=LogColors(extra={"AUDIT": "#7c3aed"}),
+        config=LogViewerConfig(colors=LogColors(extra={"AUDIT": "#7c3aed"})),
     )
     viewer.setWindowTitle("LogSlate — Loguru Example")
     viewer.resize(1100, 700)

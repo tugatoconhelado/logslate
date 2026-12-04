@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from logslate import LogColors, LogViewerWidget, QtLogHandler
+from logslate import LogColors, LogViewerConfig, LogViewerWidget, QtLogHandler
 
 
 class WorkbenchWindow(QMainWindow):
@@ -32,9 +32,10 @@ class WorkbenchWindow(QMainWindow):
 
         # 1. Embed LogViewerWidget in a bottom QDockWidget
         self.log_viewer = LogViewerWidget(
-            max_entries=25_000,
-            show_open_button=False,
-            colors=LogColors(error="#dc2626"),
+            config=LogViewerConfig.embedded(
+                max_entries=25_000,
+                colors=LogColors(error="#dc2626"),
+            )
         )
         dock = QDockWidget("Application Logs", self)
         dock.setWidget(self.log_viewer)

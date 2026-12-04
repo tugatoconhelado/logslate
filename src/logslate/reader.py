@@ -44,9 +44,9 @@ class LogFileReaderThread(QThread):
     def __init__(
         self,
         file_path: str | Path,
-        chunk_size: int = 500,
         parent: QObject | None = None,
         *,
+        chunk_size: int = 500,
         parser: LogParser | None = None,
     ) -> None:
         """

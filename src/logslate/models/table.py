@@ -41,8 +41,8 @@ class LogTableModel(QAbstractTableModel):
     def __init__(
         self,
         parent: QObject | None = None,
-        max_entries: int = DEFAULT_MAX_ENTRIES,
         *,
+        max_entries: int = DEFAULT_MAX_ENTRIES,
         color_resolver: ColorResolver | None = None,
     ) -> None:
         """

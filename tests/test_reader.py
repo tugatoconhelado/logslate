@@ -691,3 +691,11 @@ class TestLogFileReaderThread:
         assert len(errors) == 1
         assert "unexpected error" in errors[0].lower()
         assert "parser exploded" in errors[0]
+
+    def test_chunk_size_is_keyword_only(self, tmp_path: Path):
+        """Optional chunk_size must be passed by keyword."""
+        p = tmp_path / "a.log"
+        with pytest.raises(TypeError):
+            LogFileReaderThread(p, 100)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            LogFileReaderThread(p, None, 100)  # ty: ignore[too-many-positional-arguments]

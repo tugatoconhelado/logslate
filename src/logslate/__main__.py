@@ -113,7 +113,7 @@ def run_app(argv: Sequence[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .theme import LogColors
-    from .ui import LogViewerWidget
+    from .ui import LogViewerConfig, LogViewerWidget
 
     match args.colors:
         case "dark":
@@ -131,7 +131,9 @@ def run_app(argv: Sequence[str] | None = None) -> int:
     )
     app.setStyle("Fusion")
 
-    viewer = LogViewerWidget(max_entries=args.max_entries, colors=colors)
+    viewer = LogViewerWidget(
+        config=LogViewerConfig(max_entries=args.max_entries, colors=colors)
+    )
     viewer.setWindowTitle("LogSlate")
 
     if args.file is not None:
