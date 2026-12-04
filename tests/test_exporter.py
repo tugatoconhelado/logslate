@@ -2,10 +2,13 @@
 Unit tests for the LogExporter serialization utility.
 """
 
+import ast
 import csv
 import json
+from pathlib import Path
 
 from logslate.exporter import LogExporter
+from logslate.models import LogTableModel
 from logslate.types import LogEntry
 
 
@@ -84,3 +87,67 @@ class TestLogExporter:
             LogExporter.format_text_line(origin_no_ts)
             == "auth_service - INFO - Origin only\n"
         )
+
+    def test_format_text_line_round_trips_through_log_parser(self):
+        """All 4 format_text_line shapes round-trip through LogParser."""
+        from logslate.parser import LogParser
+
+        entries = [
+            LogEntry(
+                timestamp="2024-06-01 10:00:00",
+                level="INFO",
+                origin="auth_service",
+                message="Full entry",
+            ),
+            LogEntry(
+                timestamp="2024-06-01 10:00:01",
+                level="WARNING",
+                origin="",
+                message="Timestamp only",
+            ),
+            LogEntry(
+                timestamp="",
+                level="INFO",
+                origin="auth_service",
+                message="Origin only",
+            ),
+            LogEntry(
+                timestamp="",
+                level="ERROR",
+                origin="",
+                message="Level only",
+            ),
+        ]
+
+        lines = [LogExporter.format_text_line(e) for e in entries]
+        parsed = list(LogParser().parse_lines(lines))
+
+        assert [(e.timestamp, e.level, e.origin, e.message) for e in parsed] == [
+            (e.timestamp, e.level, e.origin, e.message) for e in entries
+        ]
+
+    def test_pure_python_modules_decoupled_from_pyside6(self):
+        """types, parser, and exporter have no PySide6 or Qt-module imports."""
+        from logslate.types import LOG_COLUMNS
+
+        assert [header for header, _ in LOG_COLUMNS] == LogTableModel.HEADERS
+
+        pkg_root = Path(__file__).resolve().parents[1] / "src" / "logslate"
+        qt_modules = {"PySide6", "models", "reader", "theme", "ui", "handler"}
+
+        for filename in ("types.py", "parser.py", "exporter.py"):
+            path = pkg_root / filename
+            assert path.exists(), f"Expected pure-Python module at {path}"
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        assert top not in qt_modules, (
+                            f"{filename} imports Qt module {alias.name!r}"
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0]
+                    assert top not in qt_modules, (
+                        f"{filename} imports from Qt module {node.module!r}"
+                    )

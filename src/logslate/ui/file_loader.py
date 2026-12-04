@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from ..reader import LogFileReaderThread, LogParser
+from ..parser import LogParser
+from ..reader import LogFileReaderThread
 from ..types import LogEntry
 
 _orphaned_threads: set[LogFileReaderThread] = set()

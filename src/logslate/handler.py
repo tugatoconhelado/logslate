@@ -13,15 +13,16 @@ This module provides:
 
 from __future__ import annotations
 
+import datetime
 import logging
 import sys
 import threading
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import SignalInstance
 
-from .types import LogEntry, LogInput
+from .types import LogEntry
 
 if TYPE_CHECKING:
     from .types import LoguruMessage
@@ -36,7 +37,7 @@ class _QtLogDispatcher:
     silent ``RuntimeError`` suppression when a Qt receiver is already deleted.
     """
 
-    __slots__ = ("_local", "_target")
+    __slots__ = ("_emit", "_local")
 
     def __init__(self, target: SignalInstance | Callable[[LogEntry], None]) -> None:
         """
@@ -46,46 +47,57 @@ class _QtLogDispatcher:
         ----------
         target : SignalInstance | Callable[[LogEntry], None]
             Qt ``Signal(object)`` or callable accepting a ``LogEntry``.
+
+        Raises
+        ------
+        TypeError
+            If ``target`` neither exposes a callable ``.emit`` nor is callable.
         """
-        self._target = target
+        emit_fn = getattr(target, "emit", None)
+        if callable(emit_fn):
+            self._emit: Callable[[LogEntry], Any] = emit_fn
+        elif callable(target):
+            self._emit = target
+        else:
+            raise TypeError(
+                "target must be a Qt Signal (with callable .emit) or a callable."
+            )
+
         self._local = threading.local()
 
     def dispatch(
         self,
-        record: LogInput,
+        build_entry: Callable[[], LogEntry],
         *,
         on_error: Callable[[], object],
     ) -> None:
         """
-        Convert ``record`` to ``LogEntry`` and deliver it to the target.
+        Build a ``LogEntry`` via ``build_entry`` and deliver it to the target.
 
         Parameters
         ----------
-        record : LogInput
-            Incoming ``logging.LogRecord``, Loguru ``Message``, or compatible
-            log input.
+        build_entry : Callable[[], LogEntry]
+            Zero-argument factory producing the ``LogEntry`` to emit.
         on_error : Callable[[], object]
-            Error fallback invoked if conversion or emission raises an
-            unexpected non-``RuntimeError`` exception.
+            Error fallback invoked if building the entry raises any exception
+            or emission raises a non-``RuntimeError`` exception.
         """
         if getattr(self._local, "in_emit", False):
             return
 
         self._local.in_emit = True
         try:
-            entry = LogEntry.from_object(record)
-            # Duck-type to support either a Qt Signal or a plain callable.
-            if hasattr(self._target, "emit") and callable(self._target.emit):
-                self._target.emit(entry)
-            elif callable(self._target):
-                self._target(entry)
-        except RuntimeError:
-            # Qt signal source was deleted; ignore silently
-            pass
+            entry = build_entry()
+            try:
+                self._emit(entry)
+            except RuntimeError:
+                # Qt signal source was deleted, ignore silent
+                pass
         except Exception:
             # Prevent infinite recursion if the emission target itself
             # attempts to log an error via standard logging.
             on_error()
+
         finally:
             self._local.in_emit = False
 
@@ -129,13 +141,13 @@ class QtLoguruSink:
         Raises
         ------
         ValueError
-            If ``message`` does not expose a ``record`` attribute.
+            If ``message`` does not expose a ``record`` mapping attribute.
         """
-        if not hasattr(message, "record"):
-            raise ValueError("Expected a loguru message with a 'record' attribute.")
+        if not isinstance(getattr(message, "record", None), Mapping):
+            raise ValueError("Expected a loguru message with a 'record' mapping.")
 
         self._dispatcher.dispatch(
-            message,
+            lambda: LogEntry.from_object(message),
             on_error=lambda: sys.stderr.write(
                 "Failed to emit loguru message to target.\n"
             ),
@@ -149,9 +161,19 @@ class QtLogHandler(logging.Handler):
     Converts each ``logging.LogRecord`` into a standardized ``LogEntry`` on the
     emitting thread so formatting and traceback extraction stay off the GUI
     thread and live exception frames are dropped immediately.
+
+    Because ``Timestamp``, ``Level``, and ``Origin`` already have dedicated
+    table columns in ``LogViewerWidget``, any custom formatter attached via
+    ``setFormatter()`` should format only the ``Message`` column (for example,
+    ``logging.Formatter("[%(funcName)s] %(message)s")``), and may optionally
+    specify ``datefmt`` to customize the ``Timestamp`` column.
     """
 
-    def __init__(self, target: SignalInstance | Callable[[LogEntry], None]) -> None:
+    def __init__(
+        self,
+        target: SignalInstance | Callable[[LogEntry], None],
+        level: int | str = logging.NOTSET,
+    ) -> None:
         """
         Initialize the ``QtLogHandler`` with a target emission sink.
 
@@ -161,9 +183,30 @@ class QtLogHandler(logging.Handler):
             Typically a PySide6 ``Signal(object)`` (such as
             ``log_viewer.log_received``), or any callable accepting a single
             ``LogEntry`` instance.
+        level : int | str, default=logging.NOTSET
+            Minimum severity level handled by this handler.
         """
-        super().__init__()
+        super().__init__(level=level)
         self._dispatcher = _QtLogDispatcher(target)
+
+    def _build_entry(self, record: logging.LogRecord) -> LogEntry:
+        if self.formatter is None:
+            return LogEntry.from_object(record)
+
+        msg = self.format(record)
+        if self.formatter.datefmt:
+            ts = self.formatter.formatTime(record, self.formatter.datefmt)
+        else:
+            ts = datetime.datetime.fromtimestamp(record.created).strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            )[:-3]
+        return LogEntry(
+            timestamp=ts,
+            level=record.levelname,
+            origin=record.name,
+            message=msg,
+            raw=None,
+        )
 
     def emit(self, record: logging.LogRecord) -> None:
         """
@@ -175,6 +218,6 @@ class QtLogHandler(logging.Handler):
             Standard Python logging record to convert and forward.
         """
         self._dispatcher.dispatch(
-            record,
+            lambda: self._build_entry(record),
             on_error=lambda: self.handleError(record),
         )

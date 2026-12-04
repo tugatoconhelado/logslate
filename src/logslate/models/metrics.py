@@ -11,10 +11,11 @@ from PySide6.QtCore import (
     QObject,
     Qt,
     Signal,
+    Slot,
 )
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 
-from ..theme import ColorInput, _ColorResolver
+from ..theme import ColorResolver
 from ..types import LogEntry, LogSeverity
 
 
@@ -279,7 +280,7 @@ class LogMetricsModel(QStandardItemModel):
         self,
         parent: QObject | None = None,
         *,
-        color_resolver: _ColorResolver | None = None,
+        color_resolver: ColorResolver | None = None,
     ) -> None:
         """
         Initialize the hierarchical sidebar metrics model.
@@ -288,15 +289,15 @@ class LogMetricsModel(QStandardItemModel):
         ----------
         parent : QObject | None, optional
             Parent ``QObject``, by default ``None``.
-        color_resolver : _ColorResolver | None, optional
+        color_resolver : ColorResolver | None, optional
             Optional shared color resolver. When ``None``, creates an isolated
             resolver for standalone model usage.
         """
         super().__init__(parent)
 
         self._updating_checks: bool = False
-        self._colors: _ColorResolver = (
-            color_resolver if color_resolver is not None else _ColorResolver()
+        self._colors: ColorResolver = (
+            color_resolver if color_resolver is not None else ColorResolver(self)
         )
 
         self.setColumnCount(2)
@@ -310,6 +311,7 @@ class LogMetricsModel(QStandardItemModel):
         self._origins = _CounterGroup(self, root_name="ORIGINS")
 
         self.itemChanged.connect(self._on_item_changed)
+        self._colors.changed.connect(self._refresh_colors)
 
     @contextmanager
     def _suspend_check_signals(self) -> Generator[None, None, None]:
@@ -347,40 +349,12 @@ class LogMetricsModel(QStandardItemModel):
     # Severity colors
     # =========================================================================
 
-    def refresh_colors(self) -> None:
+    @Slot()
+    def _refresh_colors(self) -> None:
         """Update ``ForegroundRole`` on all child level rows without filter emits."""
         with self._suspend_check_signals():
             for lvl, row in self._levels.children.items():
                 row.set_foreground(self._colors.resolve(lvl))
-
-    def set_dark_mode(self, dark: bool) -> None:
-        """
-        Switch the fallback built-in severity palette between dark and light.
-
-        Parameters
-        ----------
-        dark : bool
-            ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
-        """
-        if self._colors.set_dark_mode(dark):
-            self.refresh_colors()
-
-    def set_colors(self, colors: ColorInput) -> None:
-        """
-        Apply per-model severity color overrides and update sidebar rows.
-
-        Parameters
-        ----------
-        colors : LogColors | Mapping[str, str | QColor]
-            Palette dataclass or mapping of severity names to colors.
-        """
-        self._colors.set_colors(colors)
-        self.refresh_colors()
-
-    def reset_colors(self) -> None:
-        """Clear all color overrides and revert sidebar rows to built-in colors."""
-        if self._colors.reset_colors():
-            self.refresh_colors()
 
     # =========================================================================
     # Checkbox synchronization

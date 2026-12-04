@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor
 
 from .types import LogSeverity
@@ -203,43 +204,38 @@ def _resolve_level_color(
     return _DARK_CUSTOM_QCOLOR if dark else _LIGHT_CUSTOM_QCOLOR
 
 
-class _ColorResolver:
+class ColorResolver(QObject):
     """
-    Shared mutable severity-color palette state with an internal lookup cache.
+    Shared observable severity-color palette state with an internal lookup cache.
 
     Holds the active light/dark mode flag, optional per-level and custom
     fallback overrides, and a ``dict[str, QColor]`` resolution cache that is
-    invalidated whenever the theme or overrides change. Intended to be shared
-    between ``LogTableModel`` and ``LogMetricsModel`` by ``LogViewerWidget``
-    (or instantiated standalone when a model is used in isolation).
+    invalidated whenever the theme or overrides change. Emits ``changed``
+    whenever any mutation alters the resolved palette so subscribed models
+    repaint automatically.
     """
 
-    __slots__ = (
-        "_cache",
-        "_color_overrides",
-        "_custom_color_override",
-        "_dark_mode",
-    )
+    changed = Signal()
 
-    def __init__(self, *, dark_mode: bool = True) -> None:
+    def __init__(
+        self, parent: QObject | None = None, *, dark_mode: bool = True
+    ) -> None:
         """
         Initialize the color resolver with default built-in severity colors.
 
         Parameters
         ----------
+        parent : QObject | None, optional
+            Optional Qt parent object managing this resolver's lifetime.
         dark_mode : bool, default=True
             Whether to start using ``LogColors.dark()`` (``True``) or
             ``LogColors.light()`` (``False``) as the fallback palette.
         """
+        super().__init__(parent)
         self._dark_mode: bool = dark_mode
         self._color_overrides: dict[str, QColor] = {}
         self._custom_color_override: QColor | None = None
         self._cache: dict[str, QColor] = {}
-
-    @property
-    def dark_mode(self) -> bool:
-        """Return whether the active built-in fallback palette is dark mode."""
-        return self._dark_mode
 
     @property
     def custom_level_names(self) -> frozenset[str]:
@@ -274,7 +270,7 @@ class _ColorResolver:
         self._cache[level] = color
         return color
 
-    def set_dark_mode(self, dark: bool) -> bool:
+    def set_dark_mode(self, dark: bool) -> None:
         """
         Switch the fallback built-in palette between dark and light.
 
@@ -282,17 +278,12 @@ class _ColorResolver:
         ----------
         dark : bool
             ``True`` for ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
-
-        Returns
-        -------
-        bool
-            ``True`` if the mode changed (cache invalidated), ``False`` otherwise.
         """
         if self._dark_mode == dark:
-            return False
+            return
         self._dark_mode = dark
         self._cache.clear()
-        return True
+        self.changed.emit()
 
     def set_colors(self, colors: ColorInput) -> None:
         """
@@ -305,19 +296,13 @@ class _ColorResolver:
         """
         self._color_overrides, self._custom_color_override = _coerce_colors(colors)
         self._cache.clear()
+        self.changed.emit()
 
-    def reset_colors(self) -> bool:
-        """
-        Clear all color overrides and invalidate the lookup cache.
-
-        Returns
-        -------
-        bool
-            ``True`` if any overrides were cleared, ``False`` if already default.
-        """
+    def reset_colors(self) -> None:
+        """Clear all color overrides and invalidate the lookup cache."""
         if not self._color_overrides and self._custom_color_override is None:
-            return False
+            return
         self._color_overrides.clear()
         self._custom_color_override = None
         self._cache.clear()
-        return True
+        self.changed.emit()
