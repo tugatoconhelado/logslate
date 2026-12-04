@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import threading
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
@@ -35,7 +36,7 @@ _LEVEL_ALIASES: frozenset[str] = frozenset(
 _PATTERN_LOGURU_PIPE: re.Pattern[str] = re.compile(
     rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
     r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
-    r"(?:(?P<origin>\S+)\s+-(?:\s+|$))?(?P<message>.*)$",
+    r"(?:(?P<origin>\S*[:.]\S*)\s+-(?:\s+|$))?(?P<message>.*)$",
     re.IGNORECASE,
 )
 
@@ -72,6 +73,12 @@ def _build_origin_first_pattern(levels_alt: str) -> re.Pattern[str]:
     )
 
 
+def _build_level_only_pattern(levels_alt: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"^\[(?P<level>{levels_alt})\](?:\s+|$)(?P<message>.*)$", re.IGNORECASE
+    )
+
+
 @functools.lru_cache(maxsize=16)
 def _compile_builtin_patterns(
     extra_levels: frozenset[str],
@@ -98,7 +105,7 @@ def _compile_builtin_patterns(
         _PATTERN_LOGURU_PIPE,
         _build_level_first_pattern(levels_alt),
         _build_origin_first_pattern(levels_alt),
-        _PATTERN_LEVEL_ONLY,
+        _build_level_only_pattern(levels_alt),
     )
 
 
@@ -256,10 +263,11 @@ class LogParser:
             Parsed ``LogEntry`` if ``stripped`` is a valid JSON object, or
             ``None`` otherwise.
         """
-        if not (stripped.startswith("{") and stripped.endswith("}")):
+        candidate = stripped.strip()
+        if not (candidate.startswith("{") and candidate.endswith("}")):
             return None
         try:
-            data = json.loads(stripped)
+            data = json.loads(candidate)
         except json.JSONDecodeError:
             return None
 
@@ -294,7 +302,6 @@ class LogParser:
 
         # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)
         entry = LogEntry.from_object(data)
-        entry.level = LogSeverity.normalize(entry.level)
         return entry
 
 
@@ -349,7 +356,7 @@ class LogFileReaderThread(QThread):
         super().__init__(parent)
         self._file_path = Path(file_path)
         self._chunk_size = max(10, chunk_size)
-        self._is_cancelled = False
+        self._cancel_event = threading.Event()
         self._parser: LogParser = parser if parser is not None else LogParser()
 
     def cancel(self) -> None:
@@ -359,12 +366,12 @@ class LogFileReaderThread(QThread):
         Sets both the internal cancellation flag (for pre-start cancellation)
         and Qt's thread-safe interruption flag via ``requestInterruption()``.
         """
-        self._is_cancelled = True
+        self._cancel_event.set()
         self.requestInterruption()
 
     def _should_stop(self) -> bool:
         """Return whether cancellation or Qt thread interruption was requested."""
-        return self._is_cancelled or self.isInterruptionRequested()
+        return self._cancel_event.is_set() or self.isInterruptionRequested()
 
     def run(self) -> None:
         """

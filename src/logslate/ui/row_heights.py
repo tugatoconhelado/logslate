@@ -65,6 +65,13 @@ class _RowHeightSynchronizer(QObject):
             self._on_header_section_resized
         )
 
+    def _resize_expanded_row(self, proxy_row: int) -> None:
+        """Resize ``proxy_row`` to fit its contents without shrinking below deafult."""
+        target_height = max(
+            self._default_row_height, self._table_view.sizeHintForRow(proxy_row)
+        )
+        self._table_view.setRowHeight(proxy_row, target_height)
+
     @Slot(QModelIndex)
     def toggle_expansion(self, proxy_index: QModelIndex) -> None:
         """
@@ -85,10 +92,20 @@ class _RowHeightSynchronizer(QObject):
             return
 
         proxy_row: int = proxy_index.row()
+        currently_expanded = source_row in self._table_model.expanded_rows
+        if not currently_expanded:
+            is_multiline = "\n" in entry.message or "\r" in entry.message
+            if (
+                not is_multiline
+                and self._table_view.sizeHintForRow(proxy_row)
+                <= self._default_row_height
+            ):
+                return
+
         is_expanded = self._table_model.toggle_expansion(source_row)
         if is_expanded:
-            self._table_view.resizeRowToContents(proxy_row)
-            self._sized_proxy_rows[proxy_row] = source_row
+            self._resize_expanded_row(proxy_row)
+            self._sized_proxy_rows[proxy_row] = id(entry)
         else:
             self._table_view.setRowHeight(proxy_row, self._default_row_height)
             self._sized_proxy_rows.pop(proxy_row, None)
@@ -107,17 +124,17 @@ class _RowHeightSynchronizer(QObject):
             When ``True`` (e.g., after the ``Message`` column width changes),
             recompute heights even for proxy rows whose source row did not move.
         """
-        expanded_source_rows = self._table_model.expanded_rows
-        if not self._sized_proxy_rows and not expanded_source_rows:
+        expanded_source_ids = self._table_model.expanded_row_ids
+        if not self._sized_proxy_rows and not expanded_source_ids:
             return
 
         row_count = self._filter_model.rowCount()
         new_sized: dict[int, int] = {}
-        for source_row in expanded_source_rows:
+        for source_row, entry_id in expanded_source_ids.items():
             source_idx = self._table_model.index(source_row, LogTableModel.COL_MSG)
             proxy_idx = self._filter_model.mapFromSource(source_idx)
             if proxy_idx.isValid():
-                new_sized[proxy_idx.row()] = source_row
+                new_sized[proxy_idx.row()] = entry_id
 
         # Fast path: mapping unchanged (e.g., live append at bottom)
         if not force_resize and new_sized == self._sized_proxy_rows:
@@ -129,9 +146,9 @@ class _RowHeightSynchronizer(QObject):
                 self._table_view.setRowHeight(old_row, self._default_row_height)
 
         # Resize only newly expanded/moved proxy rows (or all visible on width resize)
-        for proxy_row, source_row in new_sized.items():
-            if force_resize or self._sized_proxy_rows.get(proxy_row) != source_row:
-                self._table_view.resizeRowToContents(proxy_row)
+        for proxy_row, entry_id in new_sized.items():
+            if force_resize or self._sized_proxy_rows.get(proxy_row) != entry_id:
+                self._resize_expanded_row(proxy_row)
 
         self._sized_proxy_rows = new_sized
 

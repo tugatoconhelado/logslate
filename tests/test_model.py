@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor
 
 from logslate.models import LogMetricsModel, LogTableModel
 from logslate.theme import LogColors, _ColorResolver
-from logslate.types import LogEntry
+from logslate.types import LogEntry, LogSeverity
 
 
 class TestLogEntry:
@@ -81,6 +81,34 @@ class TestLogEntry:
         entry = LogEntry.from_object({"levelno": 0, "message": "Zero level"})
         assert entry.level == "NOTSET"
         assert entry.message == "Zero level"
+
+    def test_direct_construction_normalizes_level_and_aliases(self):
+        """LogEntry normalizes level casing and aliases on direct construction."""
+        warn_entry = LogEntry(timestamp="10:00:00", level="warn", message="Heads up")
+        fatal_entry = LogEntry(timestamp="10:00:01", level="fatal", message="Down")
+        assert warn_entry.level == "WARNING"
+        assert fatal_entry.level == "CRITICAL"
+
+    def test_normalize_ignores_bool_values(self):
+        """Boolean values do not match int branch in LogSeverity.normalize."""
+        assert LogSeverity.normalize(True) == "INFO"
+        assert LogSeverity.normalize(False) == "INFO"
+
+    def test_from_object_with_log_record_includes_stack_info(self):
+        """LogRecord.stack_info is appended to LogEntry.message."""
+        record = logging.LogRecord(
+            name="stack_logger",
+            level=logging.INFO,
+            pathname="test.py",
+            lineno=15,
+            msg="Checkpoint reached",
+            args=(),
+            exc_info=None,
+            sinfo="Stack (most recent call last):\n  File 'test.py', line 15",
+        )
+        entry = LogEntry.from_object(record)
+        assert "Checkpoint reached" in entry.message
+        assert "Stack (most recent call last):" in entry.message
 
 
 class TestLogTableModel:
@@ -206,7 +234,18 @@ class TestLogTableModel:
         assert table_model.toggle_expansion(-1) is False
         assert table_model.toggle_expansion(0) is False
         assert table_model.toggle_expansion(99) is False
-        assert table_model._expanded_rows == set()
+        assert table_model.expanded_rows == frozenset()
+
+
+def _find_child_pair(metrics_model: LogMetricsModel, root_row: int, label: str):
+    """Find ``(label_item, count_item)`` under ``root_row`` (0=TOTAL, 1=ORIGINS)."""
+    root = metrics_model.item(root_row, 0)
+    assert root is not None
+    for idx in range(root.rowCount()):
+        lbl_item = root.child(idx, 0)
+        if lbl_item is not None and lbl_item.text() == label:
+            return lbl_item, root.child(idx, 1)
+    raise AssertionError(f"Row {label!r} not found under root {root_row}")
 
 
 class TestLogMetricsModel:
@@ -214,101 +253,86 @@ class TestLogMetricsModel:
 
     def test_initial_counts(self, metrics_model):
         """Test that the initial counts for all severity levels are zero."""
+        counts = metrics_model.level_counts
+        assert counts["TOTAL"] == 0
         for level in metrics_model.LEVELS:
-            assert metrics_model.get_count(level) == 0
+            assert counts[level] == 0
 
-    def test_increment(self, metrics_model):
-        """Test incrementing counts for different severity levels."""
-        metrics_model.increment("INFO", 3)
-        metrics_model.increment("ERROR", 2)
-        assert metrics_model.get_count("INFO") == 3
-        assert metrics_model.get_count("ERROR") == 2
-        assert metrics_model.get_count("DEBUG") == 0
-        assert metrics_model.get_count("WARNING") == 0
-        assert metrics_model.get_count("TOTAL") == 5
+    def test_update_counts_added(self, sample_entries, metrics_model):
+        """Test tallying added entries across severity and origin counts."""
+        metrics_model.update_counts(added=sample_entries)
 
-        assert metrics_model._metrics_items["INFO"][1].text() == "3"
-        assert metrics_model._metrics_items["ERROR"][1].text() == "2"
-        assert metrics_model._metrics_items["DEBUG"][1].text() == "0"
+        counts = metrics_model.level_counts
+        assert counts["INFO"] == 2
+        assert counts["WARNING"] == 1
+        assert counts["ERROR"] == 1
+        assert counts["DEBUG"] == 1
+        assert counts["TOTAL"] == len(sample_entries)
 
-    def test_increment_batch(self, sample_entries, metrics_model):
-        """Test batch incrementing counts for different severity levels."""
-        metrics_model.increment_batch(sample_entries)
-
-        assert metrics_model.get_count("INFO") == 2
-        assert metrics_model.get_count("WARNING") == 1
-        assert metrics_model.get_count("ERROR") == 1
-        assert metrics_model.get_count("TOTAL") == len(sample_entries)
+        assert _find_child_pair(metrics_model, 0, "INFO")[1].text() == "2"
+        assert _find_child_pair(metrics_model, 0, "ERROR")[1].text() == "1"
+        assert _find_child_pair(metrics_model, 0, "DEBUG")[1].text() == "1"
 
     def test_clear_metrics(self, sample_entries, metrics_model):
         """Test clearing all counts in the LogMetricsModel."""
-        metrics_model.increment_batch(sample_entries)
-        assert metrics_model.get_count("TOTAL") == len(sample_entries)
+        metrics_model.update_counts(added=sample_entries)
+        assert metrics_model.level_counts["TOTAL"] == len(sample_entries)
 
         metrics_model.clear_metrics()
-        assert metrics_model.get_count("TOTAL") == 0
+        counts = metrics_model.level_counts
+        assert counts["TOTAL"] == 0
         for level in metrics_model.LEVELS:
-            assert metrics_model.get_count(level) == 0
-
-    def test_get_count(self, sample_entries, metrics_model):
-        """Test retrieving counts for different severity levels."""
-        metrics_model.increment_batch(sample_entries)
-
-        assert metrics_model.get_count("INFO") == 2
-        assert metrics_model.get_count("WARNING") == 1
-        assert metrics_model.get_count("ERROR") == 1
-        assert metrics_model.get_count("DEBUG") == 1
-        assert metrics_model.get_count("TOTAL") == len(sample_entries)
-
-    def test_get_count_for_nonexistent_level(self, metrics_model):
-        """Test that getting count for a nonexistent level returns 0."""
-        assert metrics_model.get_count("NONEXISTENT") == 0
+            assert counts[level] == 0
 
     def test_checkbox_filtering_and_tristate(self, metrics_model):
         """Test unchecking a child level updates TOTAL to PartiallyChecked."""
-        # Initially all levels are checked -> get_checked_levels() returns None
-        assert metrics_model.get_checked_levels() is None
+        # Initially all levels are checked -> checked_levels returns None
+        assert metrics_model.checked_levels is None
 
         # Uncheck DEBUG
-        debug_item, _ = metrics_model._metrics_items["DEBUG"]
-        debug_item.setCheckState(Qt.CheckState.Unchecked)
-        checked = metrics_model.get_checked_levels()
+        assert metrics_model.set_level_checked("DEBUG", False) is True
+        checked = metrics_model.checked_levels
         assert checked is not None
         assert "DEBUG" not in checked
         assert "INFO" in checked
 
         # TOTAL should now be PartiallyChecked
-        total_item, _ = metrics_model._metrics_items["TOTAL"]
+        total_item = metrics_model.item(0, 0)
+        assert total_item is not None
         assert total_item.checkState() == Qt.CheckState.PartiallyChecked
 
         # Unchecking TOTAL should uncheck all children
-        total_item.setCheckState(Qt.CheckState.Unchecked)
-        assert metrics_model.get_checked_levels() == set()
+        assert metrics_model.set_level_checked("TOTAL", False) is True
+        assert metrics_model.checked_levels == set()
 
-    def test_decrement_batch(self, sample_entries, metrics_model):
-        """Test decrementing counts when entries are evicted."""
-        metrics_model.increment_batch(sample_entries)
-        assert metrics_model.get_count("TOTAL") == 5
-        assert metrics_model.get_count("INFO") == 2
+    def test_update_counts_removed_and_combined(self, sample_entries, metrics_model):
+        """Test decrementing evicted entries and combined added/removed updates."""
+        metrics_model.update_counts(added=sample_entries)
+        assert metrics_model.level_counts["TOTAL"] == 5
+        assert metrics_model.level_counts["INFO"] == 2
+
         # Evict the first two entries (1 INFO, 1 WARNING)
-        metrics_model.decrement_batch(sample_entries[:2])
-        assert metrics_model.get_count("TOTAL") == 3
-        assert metrics_model.get_count("INFO") == 1
-        assert metrics_model.get_count("WARNING") == 0
+        metrics_model.update_counts(removed=sample_entries[:2])
+        counts = metrics_model.level_counts
+        assert counts["TOTAL"] == 3
+        assert counts["INFO"] == 1
+        assert counts["WARNING"] == 0
 
-    def test_custom_level_included_in_checked_levels_and_all_counts(
+    def test_custom_level_included_in_checked_levels_and_level_counts(
         self, metrics_model
     ):
-        """A dynamically added custom level checked and included in get_all_counts."""
-        # Uncheck DEBUG first so filtering is active (get_checked_levels() is a set)
-        debug_item, _ = metrics_model._metrics_items["DEBUG"]
-        debug_item.setCheckState(Qt.CheckState.Unchecked)
-        # Now increment a brand-new custom level "QUEST"
-        metrics_model.increment("QUEST", 2)
-        checked = metrics_model.get_checked_levels()
+        """A dynamically added custom level is checked and included in level_counts."""
+        assert metrics_model.set_level_checked("DEBUG", False) is True
+        metrics_model.update_counts(
+            added=[
+                LogEntry(timestamp="10:00:00", level="QUEST", message="Q1"),
+                LogEntry(timestamp="10:00:01", level="QUEST", message="Q2"),
+            ]
+        )
+        checked = metrics_model.checked_levels
         assert checked is not None
         assert "QUEST" in checked
-        assert metrics_model.get_all_counts()["QUEST"] == 2
+        assert metrics_model.level_counts["QUEST"] == 2
 
 
 class TestLogFilterModel:
@@ -407,6 +431,17 @@ class TestLogFilterModel:
         filter_model.set_allowed_levels({"info", "warn"})
         assert filter_model.rowCount() == 3
 
+    def test_direct_unnormalized_log_entry_matches_level_filter(
+        self, table_model, filter_model
+    ):
+        """Directly constructed LogEntry(level='warn') matches WARNING filter."""
+        table_model.add_entry(
+            LogEntry(timestamp="2024-06-01 10:00:05", level="warn", message="Low disk")
+        )
+        filter_model.set_allowed_levels({"WARNING"})
+        # sample_entries has 1 WARNING + our newly added "warn" entry
+        assert filter_model.rowCount() == 2
+
     def test_readonly_filter_properties(self, filter_model):
         """Public properties expose immutable snapshots of active filter state."""
         assert filter_model.allowed_levels is None
@@ -435,92 +470,221 @@ class TestLogMetricsModelFixes:
     """Regression tests for LogMetricsModel signals, tri-state sync, and guards."""
 
     def test_dynamic_level_and_origin_emit_signal_only_once(self, metrics_model):
-        """Adding a new custom level or origin emits checked_*_changed once."""
+        """Adding multiple new custom levels/origins in a batch emits once each."""
         level_emissions: list[set[str] | None] = []
         origin_emissions: list[set[str] | None] = []
         metrics_model.checked_levels_changed.connect(level_emissions.append)
         metrics_model.checked_origins_changed.connect(origin_emissions.append)
 
-        metrics_model.increment("AUDIT", 1)
-        metrics_model.increment_origin("mod_a", 1)
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:00", level="AUDIT", origin="mod_a", message="A"
+                ),
+                LogEntry(
+                    timestamp="10:00:01", level="METRIC", origin="mod_b", message="B"
+                ),
+            ]
+        )
 
         assert len(level_emissions) == 1
         assert len(origin_emissions) == 1
 
     def test_dynamic_child_inherits_unchecked_when_root_unchecked(self, metrics_model):
         """New children inherit Unchecked when TOTAL or ORIGINS root is Unchecked."""
-        total_root, _ = metrics_model._metrics_items["TOTAL"]
-        total_root.setCheckState(Qt.CheckState.Unchecked)
+        total_root = metrics_model.item(0, 0)
+        assert total_root is not None
+        assert metrics_model.set_level_checked("TOTAL", False) is True
 
-        metrics_model.increment("AUDIT", 1)
-        audit_item, _ = metrics_model._metrics_items["AUDIT"]
+        origins_root = metrics_model.item(1, 0)
+        assert origins_root is not None
+        assert metrics_model.set_origin_checked("ORIGINS", False) is True
+
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:00", level="AUDIT", origin="mod_a", message="A"
+                )
+            ]
+        )
+        audit_item, _ = _find_child_pair(metrics_model, 0, "AUDIT")
         assert audit_item.checkState() == Qt.CheckState.Unchecked
         assert total_root.checkState() == Qt.CheckState.Unchecked
-        assert metrics_model.get_checked_levels() == set()
+        assert metrics_model.checked_levels == set()
 
-        origins_root, _ = metrics_model._origin_items["ORIGINS"]
-        origins_root.setCheckState(Qt.CheckState.Unchecked)
-
-        metrics_model.increment_origin("mod_a", 1)
-        mod_item, _ = metrics_model._origin_items["mod_a"]
+        mod_item, _ = _find_child_pair(metrics_model, 1, "mod_a")
         assert mod_item.checkState() == Qt.CheckState.Unchecked
         assert origins_root.checkState() == Qt.CheckState.Unchecked
-        assert metrics_model.get_checked_origins() == set()
+        assert metrics_model.checked_origins == set()
 
-    def test_root_keys_ignored_and_counts_clamped_at_zero(self, metrics_model):
-        """TOTAL/ORIGINS collisions are ignored and decrements clamp at zero."""
-        metrics_model.increment("TOTAL", 5)
-        assert metrics_model.get_count("TOTAL") == 0
+    def test_root_named_entries_tracked_as_children_and_counts_clamp_at_zero(
+        self, metrics_model
+    ):
+        """Entries named TOTAL/ORIGINS track as child rows without root collision."""
+        entries = [
+            LogEntry(
+                timestamp="10:00:00", level="TOTAL", origin="ORIGINS", message=f"M{i}"
+            )
+            for i in range(5)
+        ]
+        metrics_model.update_counts(added=entries)
+        assert metrics_model.level_counts["TOTAL"] == 5
+        total_root = metrics_model.item(0, 0)
+        assert total_root is not None
+        total_child_labels = [
+            total_root.child(i, 0).text() for i in range(total_root.rowCount())
+        ]
+        assert "TOTAL" in total_child_labels
+        assert metrics_model.item(0, 1).text() == "5"
 
-        metrics_model.increment_origin("ORIGINS", 5)
-        assert metrics_model._origin_counts["ORIGINS"] == 0
+        origins_root = metrics_model.item(1, 0)
+        assert origins_root is not None
+        assert origins_root.rowCount() == 1
+        assert origins_root.child(0, 0).text() == "ORIGINS"
+        assert origins_root.child(0, 1).text() == "5"
+        assert metrics_model.item(1, 1).text() == "5"
 
-        metrics_model.increment("INFO", 1)
-        metrics_model.increment("INFO", -10)
-        assert metrics_model.get_count("INFO") == 0
-        assert metrics_model.get_count("TOTAL") == 0
+        # Decrements clamp cleanly at zero without going negative
+        metrics_model.update_counts(removed=entries * 2)
+        assert metrics_model.level_counts["TOTAL"] == 0
+        assert metrics_model.item(0, 1).text() == "0"
+        assert origins_root.child(0, 1).text() == "0"
+        assert metrics_model.item(1, 1).text() == "0"
 
-        metrics_model.increment_origin("mod_a", 1)
-        metrics_model.increment_origin("mod_a", -10)
-        assert metrics_model._origin_counts["mod_a"] == 0
-        assert metrics_model._origin_counts["ORIGINS"] == 0
+    def test_count_items_do_not_store_stale_user_role(self, metrics_model):
+        """Count column items do not store dead initial UserRole metadata."""
+        assert metrics_model.item(0, 1).data(Qt.ItemDataRole.UserRole) is None
+        assert metrics_model.item(1, 1).data(Qt.ItemDataRole.UserRole) is None
+        total_root = metrics_model.item(0, 0)
+        assert total_root is not None
+        assert total_root.child(0, 1).data(Qt.ItemDataRole.UserRole) is None
 
     def test_clear_metrics_prunes_dynamic_rows_and_resets_origin_filter(
         self, metrics_model
     ):
         """clear_metrics removes stale custom levels and origins from sidebar tree."""
-        metrics_model.increment("INFO", 2)
-        metrics_model.increment("AUDIT", 3)
-        metrics_model.increment_origin("svc_a", 2)
-        metrics_model.increment_origin("svc_b", 3)
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:00", level="INFO", origin="svc_a", message="A"
+                ),
+                LogEntry(
+                    timestamp="10:00:01", level="INFO", origin="svc_a", message="A2"
+                ),
+                LogEntry(
+                    timestamp="10:00:02", level="AUDIT", origin="svc_b", message="B"
+                ),
+                LogEntry(
+                    timestamp="10:00:03", level="AUDIT", origin="svc_b", message="B2"
+                ),
+                LogEntry(
+                    timestamp="10:00:04", level="AUDIT", origin="svc_b", message="B3"
+                ),
+            ]
+        )
 
         assert metrics_model.set_origin_checked("svc_a", False) is True
-        assert metrics_model.get_checked_origins() == {"svc_b"}
+        assert metrics_model.checked_origins == {"svc_b"}
 
         origin_signals: list[set[str] | None] = []
         metrics_model.checked_origins_changed.connect(origin_signals.append)
 
         metrics_model.clear_metrics()
 
-        assert "AUDIT" not in metrics_model._metrics_items
-        assert "AUDIT" not in metrics_model._counts
-        assert set(metrics_model._origin_items.keys()) == {"ORIGINS"}
-        assert set(metrics_model._origin_counts.keys()) == {"ORIGINS"}
-        assert metrics_model.get_count("TOTAL") == 0
-        assert metrics_model.get_checked_origins() is None
+        assert "AUDIT" not in metrics_model.level_counts
+        total_root = metrics_model.item(0, 0)
+        assert total_root is not None
+        assert total_root.rowCount() == len(LogMetricsModel.LEVELS)
+        origins_root = metrics_model.item(1, 0)
+        assert origins_root is not None
+        assert origins_root.rowCount() == 0
+        assert metrics_model.item(1, 1).text() == "0"
+        assert metrics_model.level_counts["TOTAL"] == 0
+        assert metrics_model.checked_origins is None
         assert origin_signals == [None]
 
     def test_set_level_and_origin_checked_public_helpers(self, metrics_model):
         """Public checkbox helpers toggle existing rows and return False for missing."""
-        metrics_model.increment_origin("auth_service", 1)
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:00",
+                    level="INFO",
+                    origin="auth_service",
+                    message="Login",
+                )
+            ]
+        )
         assert metrics_model.set_level_checked("info", False) is True
         assert metrics_model.set_level_checked("NONEXISTENT", False) is False
-        checked = metrics_model.get_checked_levels()
+        checked = metrics_model.checked_levels
         assert checked is not None and "INFO" not in checked
 
         assert metrics_model.set_origin_checked("auth_service", False) is True
         assert metrics_model.set_origin_checked("missing_mod", False) is False
-        assert metrics_model.get_checked_origins() == set()
+        assert metrics_model.checked_origins == set()
+
+    def test_update_counts_empty_and_removing_untracked_are_noops(self, metrics_model):
+        """Empty updates and removing untracked levels/origins create no ghost rows."""
+        metrics_model.update_counts()
+        metrics_model.update_counts(
+            removed=[
+                LogEntry(
+                    timestamp="10:00:00",
+                    level="GHOST",
+                    origin="ghost_mod",
+                    message="Never added",
+                )
+            ]
+        )
+        assert metrics_model.level_counts["TOTAL"] == 0
+        assert "GHOST" not in metrics_model.level_counts
+        origins_root = metrics_model.item(1, 0)
+        assert origins_root is not None
+        assert origins_root.rowCount() == 0
+
+    def test_root_partially_checked_snaps_to_checked_and_clear_emits_level_reset(
+        self, metrics_model
+    ):
+        """PartiallyChecked root snaps to Checked and pruning unchecked custom emits."""
+        # Clicking a tristate root into PartiallyChecked snaps root/children to Checked
+        assert metrics_model.set_level_checked("TOTAL", False) is True
+        total_root = metrics_model.item(0, 0)
+        assert total_root is not None
+        total_root.setCheckState(Qt.CheckState.PartiallyChecked)
+        assert total_root.checkState() == Qt.CheckState.Checked
+        assert metrics_model.checked_levels is None
+
+        # Uncheck custom level AUDIT, then clear_metrics -> emits checked_levels=None
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:00", level="AUDIT", origin="svc_a", message="Hi"
+                )
+            ]
+        )
+        assert metrics_model.set_level_checked("AUDIT", False) is True
+        assert metrics_model.set_origin_checked("svc_a", False) is True
+
+        level_signals: list[set[str] | None] = []
+        metrics_model.checked_levels_changed.connect(level_signals.append)
+        metrics_model.clear_metrics()
+        assert level_signals == [None]
+
+        # replace_all([]) with partial origin filter handles empty child group cleanly
+        metrics_model.update_counts(
+            added=[
+                LogEntry(
+                    timestamp="10:00:01", level="INFO", origin="svc_a", message="A"
+                ),
+                LogEntry(
+                    timestamp="10:00:02", level="INFO", origin="svc_b", message="B"
+                ),
+            ]
+        )
+        assert metrics_model.set_origin_checked("svc_a", False) is True
+        metrics_model.replace_all([])
+        assert metrics_model.checked_origins is None
 
 
 class TestLogColors:
@@ -584,7 +748,7 @@ class TestLogColors:
         metrics_model.reset_colors()
 
         assert emissions == []
-        info_item, count_item = metrics_model._metrics_items["INFO"]
+        info_item, count_item = _find_child_pair(metrics_model, 0, "INFO")
         light_map, _ = LogColors.light().to_qcolor_map()
         assert info_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
         assert count_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
@@ -647,6 +811,6 @@ class TestLogColors:
         assert table.data(table_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
             "#336699"
         )
-        info_item, count_item = metrics._metrics_items["INFO"]
+        info_item, count_item = _find_child_pair(metrics, 0, "INFO")
         assert info_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")
         assert count_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")

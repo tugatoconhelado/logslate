@@ -13,4 +13,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Thread-safe `QtLogHandler` for stdlib `logging` and `QtLoguruSink` for optional `loguru` integration.
 - Asynchronous `LogFileReaderThread` and multi-format `LogParser` supporting stdlib logs, Loguru pipe/JSONL, flat JSONL, ISO-8601, bracketed levels, multi-line traceback stitching, and custom regex patterns.
 - `LogExporter` supporting `.log`, `.txt`, `.jsonl`, and `.csv` export plus clipboard copy in log order.
-- Standalone `logslate` CLI (`logslate [FILE] [--demo] [--max-entries N] [--theme auto|dark|light]`) and runnable examples under `examples/`.
+- Standalone `logslate` CLI (`logslate [FILE] [--demo] [--max-entries N] [--colors auto|dark|light]`) and runnable examples under `examples/`.

@@ -5,7 +5,7 @@ Usage
 -----
 ::
 
-    logslate [FILE] [--demo] [--max-entries N] [--theme {auto,dark,light}]
+    logslate [FILE] [--demo] [--max-entries N] [--colors {auto,dark,light}]
     python -m logslate [FILE] [--demo]
 """
 
@@ -19,6 +19,17 @@ from pathlib import Path
 from . import __version__
 
 
+def _parse_max_entries(value: str) -> int:
+    """Validate that ``max_entries`` is an int >= 10."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
+    if parsed < 10:
+        raise argparse.ArgumentTypeError(f"must be at least 10 (got {parsed})")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     """
     Build the command-line argument parser for the LogSlate CLI.
@@ -27,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     -------
     argparse.ArgumentParser
         Configured parser supporting optional file loading, demo mode,
-        ring-buffer sizing, and theme selection.
+        ring-buffer sizing, and colors selection.
     """
     parser = argparse.ArgumentParser(
         prog="logslate",
@@ -53,12 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-entries",
-        type=int,
+        type=_parse_max_entries,
         default=10_000,
-        help="Maximum number of log entries kept in memory (default: 10000).",
+        help="Maximum number of log entries kept in memory (default: 10000, min=10).",
     )
     parser.add_argument(
-        "--theme",
+        "--colors",
         choices=("auto", "dark", "light"),
         default="auto",
         help="Severity color palette: auto, dark, or light (default: auto).",
@@ -104,7 +115,7 @@ def run_app(argv: Sequence[str] | None = None) -> int:
     from .theme import LogColors
     from .ui import LogViewerWidget
 
-    match args.theme:
+    match args.colors:
         case "dark":
             colors = LogColors.dark()
         case "light":

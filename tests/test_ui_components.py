@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, Qt
@@ -11,6 +12,7 @@ from logslate.models import LogFilterModel, LogTableModel
 from logslate.reader import LogParser
 from logslate.types import LogEntry
 from logslate.ui import LogToolbar
+from logslate.ui import file_loader as file_loader_mod
 from logslate.ui.file_loader import _FileLoadController
 from logslate.ui.row_heights import _RowHeightSynchronizer
 
@@ -141,10 +143,11 @@ class TestRowHeightSynchronizer:
         """Expanding/collapsing toggles row height; invalid index is a no-op."""
         table_view, table_model, filter_model, sync = self._build_stack(qtbot)
         multiline = "Header\nLine 2\nLine 3\nLine 4"
+        entry_multi = LogEntry(timestamp="10:00:01", level="ERROR", message=multiline)
         table_model.add_entries(
             [
                 LogEntry(timestamp="10:00:00", level="INFO", message="One"),
-                LogEntry(timestamp="10:00:01", level="ERROR", message=multiline),
+                entry_multi,
             ]
         )
 
@@ -155,33 +158,107 @@ class TestRowHeightSynchronizer:
         idx = filter_model.index(1, 0)
         sync.toggle_expansion(idx)
         assert table_view.rowHeight(1) > 24
-        assert sync._sized_proxy_rows == {1: 1}
+        assert sync._sized_proxy_rows == {1: id(entry_multi)}
 
         # Toggling again collapses back to default height
         sync.toggle_expansion(idx)
         assert table_view.rowHeight(1) == 24
         assert sync._sized_proxy_rows == {}
 
+    def test_short_single_line_does_not_shrink_and_long_single_line_expands(
+        self, qtbot
+    ):
+        """Short single-line rows never shrink; wrapped single-line rows expand."""
+        table_view, table_model, filter_model, sync = self._build_stack(qtbot)
+        table_view.setColumnWidth(LogTableModel.COL_MSG, 180)
+        short_entry = LogEntry(timestamp="10:00:00", level="INFO", message="Short log")
+        long_entry = LogEntry(
+            timestamp="10:00:01",
+            level="INFO",
+            message=" ".join(f"token{i}" for i in range(60)),
+        )
+        table_model.add_entries([short_entry, long_entry])
+
+        # Double-clicking a short single-line row is a no-op (never shrinks below 24px)
+        sync.toggle_expansion(filter_model.index(0, 0))
+        assert table_view.rowHeight(0) == 24
+        assert table_model.expanded_rows == frozenset()
+        assert sync._sized_proxy_rows == {}
+
+        # Double-clicking a long wrapped single-line row expands and collapses cleanly
+        sync.toggle_expansion(filter_model.index(1, 0))
+        assert table_view.rowHeight(1) > 24
+        assert table_model.expanded_rows == frozenset({1})
+        assert sync._sized_proxy_rows == {1: id(long_entry)}
+
+        sync.toggle_expansion(filter_model.index(1, 0))
+        assert table_view.rowHeight(1) == 24
+        assert table_model.expanded_rows == frozenset()
+        assert sync._sized_proxy_rows == {}
+
+    def test_eviction_shifting_expanded_entry_onto_another_expanded_index_resizes(
+        self, qtbot
+    ):
+        """Eviction shifting a taller expanded row onto an expanded index resizes it."""
+        table_view, table_model, filter_model, sync = self._build_stack(
+            qtbot, max_entries=10
+        )
+        short_multi = LogEntry(
+            timestamp="10:00:03", level="INFO", message="Short\nLine 2\nLine 3"
+        )
+        tall_multi = LogEntry(
+            timestamp="10:00:05",
+            level="ERROR",
+            message="\n".join(f"Trace frame {i}" for i in range(10)),
+        )
+        entries = [
+            LogEntry(timestamp=f"10:00:{i:02d}", level="INFO", message=f"Log {i}")
+            for i in range(10)
+        ]
+        entries[3] = short_multi
+        entries[5] = tall_multi
+        table_model.add_entries(entries)
+
+        sync.toggle_expansion(filter_model.index(3, 0))
+        sync.toggle_expansion(filter_model.index(5, 0))
+        short_h = table_view.rowHeight(3)
+        tall_h = table_view.rowHeight(5)
+        assert tall_h > short_h > 24
+
+        # Evict 2 rows -> old row 3 moves to row 1; old row 5 moves onto row 3
+        table_model.add_entries(
+            [
+                LogEntry(timestamp="10:00:10", level="INFO", message="New 0"),
+                LogEntry(timestamp="10:00:11", level="INFO", message="New 1"),
+            ]
+        )
+
+        assert sync._sized_proxy_rows == {1: id(short_multi), 3: id(tall_multi)}
+        assert table_view.rowHeight(1) == short_h
+        assert table_view.rowHeight(3) == tall_h
+        assert table_view.rowHeight(5) == 24
+
     def test_sync_tracks_filtering_and_reset_clears_state(self, qtbot):
         """Filtering moves expanded row heights and reset() clears tracked state."""
         table_view, table_model, filter_model, sync = self._build_stack(qtbot)
         multiline = "Crash\nFrame 1\nFrame 2\nFrame 3"
+        entry_multi = LogEntry(timestamp="10:00:01", level="ERROR", message=multiline)
         table_model.add_entries(
             [
                 LogEntry(timestamp="10:00:00", level="INFO", message="First"),
-                LogEntry(timestamp="10:00:01", level="ERROR", message=multiline),
+                entry_multi,
             ]
         )
 
         sync.toggle_expansion(filter_model.index(1, 0))
-        assert sync._sized_proxy_rows == {1: 1}
+        assert sync._sized_proxy_rows == {1: id(entry_multi)}
 
         filter_model.set_allowed_levels({"ERROR"})
-        assert sync._sized_proxy_rows == {0: 1}
+        assert sync._sized_proxy_rows == {0: id(entry_multi)}
         assert table_view.rowHeight(0) > 24
 
         filter_model.set_allowed_levels(None)
-        assert sync._sized_proxy_rows == {1: 1}
+        assert sync._sized_proxy_rows == {1: id(entry_multi)}
         assert table_view.rowHeight(0) == 24
         assert table_view.rowHeight(1) > 24
 
@@ -193,9 +270,8 @@ class TestRowHeightSynchronizer:
         """Resizing Message column triggers debounced sync; other columns do not."""
         table_view, table_model, filter_model, sync = self._build_stack(qtbot)
         multiline = "Long error message\nDetail 1\nDetail 2\nDetail 3"
-        table_model.add_entries(
-            [LogEntry(timestamp="10:00:00", level="ERROR", message=multiline)]
-        )
+        entry_multi = LogEntry(timestamp="10:00:00", level="ERROR", message=multiline)
+        table_model.add_entries([entry_multi])
         sync.toggle_expansion(filter_model.index(0, 0))
 
         # Non-message column does not start the timer
@@ -208,7 +284,7 @@ class TestRowHeightSynchronizer:
 
         # Wait for debounce timer to fire cleanly
         qtbot.waitUntil(lambda: not sync._row_height_timer.isActive(), timeout=500)
-        assert sync._sized_proxy_rows == {0: 0}
+        assert sync._sized_proxy_rows == {0: id(entry_multi)}
         assert table_view.rowHeight(0) > 24
 
         # stop() cancels a pending timer
@@ -221,16 +297,16 @@ class TestRowHeightSynchronizer:
 class TestFileLoadController:
     """Isolated unit tests for _FileLoadController."""
 
-    def test_invalid_paths_emit_error_without_starting_or_invoking_callback(
-        self, tmp_path: Path
-    ):
-        """Missing file or directory emits load_error and skips before_start."""
+    def test_invalid_paths_emit_validation_error_without_starting(self, tmp_path: Path):
+        """Missing file or directory emits validation_error, not load_error."""
         controller = _FileLoadController()
-        errors: list[str] = []
+        validation_errors: list[str] = []
+        load_errors: list[str] = []
         started: list[str] = []
         before_called: list[bool] = []
 
-        controller.load_error.connect(errors.append)
+        controller.validation_error.connect(validation_errors.append)
+        controller.load_error.connect(load_errors.append)
         controller.load_started.connect(started.append)
 
         # Missing file
@@ -241,9 +317,10 @@ class TestFileLoadController:
         assert ok_missing is False
         assert started == []
         assert before_called == []
+        assert load_errors == []
         assert controller.is_loading is False
-        assert len(errors) == 1
-        assert "not found" in errors[0].lower()
+        assert len(validation_errors) == 1
+        assert "not found" in validation_errors[0].lower()
 
         # Directory path
         ok_dir = controller.load(
@@ -253,9 +330,10 @@ class TestFileLoadController:
         assert ok_dir is False
         assert started == []
         assert before_called == []
+        assert load_errors == []
         assert controller.is_loading is False
-        assert len(errors) == 2
-        assert "not a regular file" in errors[1].lower()
+        assert len(validation_errors) == 2
+        assert "not a regular file" in validation_errors[1].lower()
 
     def test_valid_file_loads_custom_levels_and_clears_thread_ref(
         self, tmp_path: Path, qtbot
@@ -336,3 +414,44 @@ class TestFileLoadController:
         controller.stop()
         assert controller.is_loading is False
         assert controller._reader_thread is None
+
+    def test_stop_orphans_stalled_thread_on_wait_timeout_and_cleans_up_on_finish(
+        self, tmp_path: Path, qtbot, monkeypatch
+    ):
+        """If wait(2000) times out, stop() unparents the thread until it finishes."""
+        log_file = tmp_path / "stalled.log"
+        log_file.write_text("2024-06-01 10:00:00 - INFO - Hello\n", encoding="utf-8")
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_open = Path.open
+
+        def _slow_open(self: Path, *args, **kwargs):
+            if self == log_file:
+                entered.set()
+                release.wait(timeout=3.0)
+            return orig_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _slow_open)
+
+        controller = _FileLoadController()
+        assert controller.load(log_file) is True
+        assert entered.wait(timeout=3.0)
+
+        thread = controller._reader_thread
+        assert thread is not None
+        real_wait = thread.wait
+        monkeypatch.setattr(thread, "wait", lambda _ms=0: False)
+
+        try:
+            controller.stop()
+            assert controller.is_loading is False
+            assert thread.parent() is None
+            assert thread in file_loader_mod._orphaned_threads
+        finally:
+            release.set()
+            real_wait(3000)
+
+        qtbot.waitUntil(
+            lambda: thread not in file_loader_mod._orphaned_threads, timeout=2000
+        )

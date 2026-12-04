@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,27 @@ class TestLogParser:
         assert entry.origin == ""
         assert entry.message == "User logged in - ok"
 
+    def test_loguru_pipe_single_word_prefix_not_misparsed_as_origin(self):
+        parser = LogParser()
+        http_entry = parser.parse_line("2024-06-01 10:00:00.123 | INFO | HTTP - 200 OK")
+        assert http_entry is not None
+        assert http_entry.origin == ""
+        assert http_entry.message == "HTTP - 200 OK"
+
+        redis_entry = parser.parse_line(
+            "2024-06-01 10:00:00.123 | ERROR | Redis - Connection refused"
+        )
+        assert redis_entry is not None
+        assert redis_entry.origin == ""
+        assert redis_entry.message == "Redis - Connection refused"
+
+        dotted_origin = parser.parse_line(
+            "2024-06-01 10:00:00.123 | INFO | app.worker - Job started"
+        )
+        assert dotted_origin is not None
+        assert dotted_origin.origin == "app.worker"
+        assert dotted_origin.message == "Job started"
+
     def test_iso8601_and_bracketed_timestamp_formats(self):
         parser = LogParser()
         iso_entry = parser.parse_line(
@@ -138,6 +160,31 @@ class TestLogParser:
         assert entry.timestamp == ""
         assert entry.level == "ERROR"
         assert entry.message == "Connection failed"
+
+    def test_bracketed_non_level_headers_are_continuations(self):
+        parser = LogParser()
+        proj_entry, proj_cont = parser._parse_line_with_kind(
+            "[project] name = logslate"
+        )
+        assert proj_entry is not None
+        assert proj_cont is True
+        assert proj_entry.level == "INFO"
+        assert proj_entry.message == "[project] name = logslate"
+
+        default_entry, default_cont = parser._parse_line_with_kind(
+            "[default] timeout=30"
+        )
+        assert default_entry is not None
+        assert default_cont is True
+
+        # Custom levels passed via extra_levels are still recognized in brackets
+        custom_entry, custom_cont = LogParser(
+            extra_levels={"AUDIT"}
+        )._parse_line_with_kind("[AUDIT] Vault accessed")
+        assert custom_entry is not None
+        assert custom_cont is False
+        assert custom_entry.level == "AUDIT"
+        assert custom_entry.message == "Vault accessed"
 
     def test_extra_levels_recognized_without_delimiters(self):
         level_first = LogParser(extra_levels={"audit"}).parse_line(
@@ -178,6 +225,15 @@ class TestLogParser:
         assert bad_json is not None
         assert bad_cont is True
         assert bad_json.message == "{not valid json}"
+
+    def test_indented_json_line_is_parsed(self):
+        entry, is_cont = LogParser()._parse_line_with_kind(
+            '  {"level": "ERROR", "message": "Indented JSON"}  \n'
+        )
+        assert entry is not None
+        assert is_cont is False
+        assert entry.level == "ERROR"
+        assert entry.message == "Indented JSON"
 
     def test_loguru_serialized_json_with_and_without_exception(self):
         parser = LogParser()
@@ -444,6 +500,28 @@ class TestLogFileReaderThread:
             "ValueError: missing config"
         )
 
+    def test_bracketed_config_dump_stitches_onto_parent_entry(
+        self, tmp_path: Path, qtbot
+    ):
+        log_file = tmp_path / "toml_dump.log"
+        log_file.write_text(
+            "2024-06-01 10:00:00 - INFO - Loaded config:\n"
+            "[project]\n"
+            'name = "logslate"\n'
+            "[default]\n"
+            "timeout = 30\n",
+            encoding="utf-8",
+        )
+
+        chunks, _, finished, errors = self._run_reader(qtbot, log_file)
+        assert errors == []
+        assert finished == [1]
+        entries = [e for batch in chunks for e in batch]
+        assert len(entries) == 1
+        assert entries[0].level == "INFO"
+        assert "[project]" in entries[0].message
+        assert "[default]" in entries[0].message
+
     def test_chunked_reading_emits_multiple_batches(self, tmp_path: Path, qtbot):
         log_file = tmp_path / "chunked.log"
         lines = [f"2024-06-01 10:00:{i:02d} - INFO - Event {i}\n" for i in range(25)]
@@ -472,9 +550,12 @@ class TestLogFileReaderThread:
         reader = LogFileReaderThread(log_file, chunk_size=10)
         reader.finished_reading.connect(finished.append)
         reader.error_occurred.connect(errors.append)
+        assert isinstance(reader._cancel_event, threading.Event)
+        assert reader._cancel_event.is_set() is False
 
         # Cancel immediately before starting so run() breaks on the first iteration
         reader.cancel()
+        assert reader._cancel_event.is_set() is True
         with qtbot.waitSignal(reader.finished, timeout=3000):
             reader.start()
 

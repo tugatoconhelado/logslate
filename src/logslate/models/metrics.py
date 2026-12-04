@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import ClassVar, Literal
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import ClassVar
 
 from PySide6.QtCore import (
     QObject,
@@ -16,25 +18,259 @@ from ..theme import ColorInput, _ColorResolver
 from ..types import LogEntry, LogSeverity
 
 
+@dataclass(slots=True)
+class _CounterRow:
+    """Single checkable ``(label_item, count_item)`` row in a sidebar counter tree."""
+
+    label_item: QStandardItem
+    count_item: QStandardItem
+    count: int = 0
+
+    def add(self, delta: int) -> int:
+        """Apply ``delta`` clamped at zero, update text, and return applied delta."""
+        new_count = max(0, self.count + delta)
+        applied = new_count - self.count
+        if applied:
+            self.count = new_count
+            self.count_item.setText(str(self.count))
+        return applied
+
+    def reset(self) -> None:
+        """Reset the row count and display text to zero."""
+        self.count = 0
+        self.count_item.setText("0")
+
+    def set_foreground(self, color: QColor) -> None:
+        """Apply a foreground ``QColor`` to both the label and count items."""
+        self.label_item.setData(color, role=Qt.ItemDataRole.ForegroundRole)
+        self.count_item.setData(color, role=Qt.ItemDataRole.ForegroundRole)
+
+
+class _CounterGroup:
+    """
+    Two-level checkable counter tree with a tristate root and named child rows.
+
+    Manages one sidebar section (either ``TOTAL`` severity levels or
+    ``ORIGINS`` logger names), keeping the root row strictly separate from
+    child data keys so entries named ``"TOTAL"`` or ``"ORIGINS"`` never collide
+    with their root node.
+    """
+
+    __slots__ = ("children", "fixed_keys", "root", "root_name")
+
+    def __init__(
+        self,
+        model: QStandardItemModel,
+        *,
+        root_name: str,
+        fixed_keys: Sequence[str] = (),
+        color_fn: Callable[[str], QColor] | None = None,
+    ) -> None:
+        """
+        Create the tristate root row and any built-in child rows.
+
+        Parameters
+        ----------
+        model : QStandardItemModel
+            Owning tree model that receives the top-level root row.
+        root_name : str
+            Display label for the tristate root (e.g., ``"TOTAL"`` or
+            ``"ORIGINS"``).
+        fixed_keys : Sequence[str], optional
+            Permanent built-in child keys retained across ``clear()`` calls.
+        color_fn : Callable[[str], QColor] | None, optional
+            Optional callback resolving initial foreground colors for
+            ``fixed_keys``.
+        """
+        self.root_name: str = root_name
+        self.fixed_keys: tuple[str, ...] = tuple(fixed_keys)
+        self.children: dict[str, _CounterRow] = {}
+        self.root: _CounterRow = self._build_root(model, root_name)
+
+        for key in self.fixed_keys:
+            color = color_fn(key) if color_fn is not None else None
+            self.add_child(key, color=color)
+
+    @staticmethod
+    def _build_root(model: QStandardItemModel, name: str) -> _CounterRow:
+        """Construct and append the bold tristate root row to ``model``."""
+        label_item = QStandardItem(name)
+        label_item.setEditable(False)
+        label_item.setCheckable(True)
+        label_item.setAutoTristate(True)
+        label_item.setCheckState(Qt.CheckState.Checked)
+
+        count_item = QStandardItem("0")
+        count_item.setEditable(False)
+
+        bold_font = QFont()
+        bold_font.setBold(True)
+        label_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+        count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
+
+        model.appendRow([label_item, count_item])
+        return _CounterRow(label_item=label_item, count_item=count_item)
+
+    def add_child(self, key: str, *, color: QColor | None = None) -> _CounterRow:
+        """
+        Append a new child counter row under ``root`` and register it.
+
+        New children inherit ``Unchecked`` when ``root`` is currently
+        ``Unchecked`` so an active "uncheck all" filter stays consistent.
+        """
+        label_item = QStandardItem(key)
+        label_item.setEditable(False)
+        label_item.setCheckable(True)
+        initial_state = (
+            Qt.CheckState.Unchecked
+            if self.root.label_item.checkState() == Qt.CheckState.Unchecked
+            else Qt.CheckState.Checked
+        )
+        label_item.setCheckState(initial_state)
+
+        count_item = QStandardItem("0")
+        count_item.setEditable(False)
+
+        row = _CounterRow(label_item=label_item, count_item=count_item)
+        if color is not None:
+            row.set_foreground(color)
+
+        self.root.label_item.appendRow([label_item, count_item])
+        self.children[key] = row
+        return row
+
+    def owns_item(self, item: QStandardItem) -> bool:
+        """Return ``True`` if ``item`` is this group's root or one of its children."""
+        return item is self.root.label_item or item.parent() is self.root.label_item
+
+    def adjust(
+        self,
+        key: str,
+        delta: int,
+        *,
+        color: QColor | None = None,
+    ) -> bool:
+        """
+        Adjust a child key and root total by ``delta``, creating the row if needed.
+
+        Avoids creating ghost zero-count rows when decrementing an absent key.
+
+        Returns
+        -------
+        bool
+            ``True`` if a brand-new child row was added, ``False`` otherwise.
+        """
+        if delta == 0:
+            return False
+        added = False
+        row = self.children.get(key)
+        if row is None:
+            if delta < 0:
+                return False
+            row = self.add_child(key, color=color)
+            added = True
+        applied = row.add(delta)
+        self.root.add(applied)
+        return added
+
+    def apply_item_toggle(self, item: QStandardItem) -> None:
+        """Propagate a checkbox change between ``root`` and its child rows."""
+        if item is self.root.label_item:
+            target_state = item.checkState()
+            if target_state == Qt.CheckState.PartiallyChecked:
+                target_state = Qt.CheckState.Checked
+                item.setCheckState(target_state)
+            for child in self.children.values():
+                child.label_item.setCheckState(target_state)
+        else:
+            self.sync_root_tristate()
+
+    def sync_root_tristate(self) -> None:
+        """Recompute ``root``'s tri-state checkbox from its current child rows."""
+        if not self.children:
+            return
+        states = [child.label_item.checkState() for child in self.children.values()]
+        if all(s == Qt.CheckState.Checked for s in states):
+            self.root.label_item.setCheckState(Qt.CheckState.Checked)
+        elif all(s == Qt.CheckState.Unchecked for s in states):
+            self.root.label_item.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self.root.label_item.setCheckState(Qt.CheckState.PartiallyChecked)
+
+    def set_checked(self, key: str, checked: bool) -> bool:
+        """Set the checkbox state for ``root_name`` or a child key."""
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        if key == self.root_name:
+            self.root.label_item.setCheckState(state)
+            return True
+        row = self.children.get(key)
+        if row is None:
+            return False
+        row.label_item.setCheckState(state)
+        return True
+
+    def checked_keys(self) -> set[str] | None:
+        """Return checked child keys, or ``None`` if all (or zero) children match."""
+        if not self.children:
+            return None
+        checked = {
+            name
+            for name, row in self.children.items()
+            if row.label_item.checkState() == Qt.CheckState.Checked
+        }
+        if len(checked) == len(self.children):
+            return None
+        return checked
+
+    def unchecked_keys(self) -> set[str]:
+        """Return the set of currently unchecked child keys."""
+        return {
+            name
+            for name, row in self.children.items()
+            if row.label_item.checkState() == Qt.CheckState.Unchecked
+        }
+
+    def clear(self, *, reset_root_checked: bool = False) -> None:
+        """
+        Zero all counts and prune dynamic child rows beyond ``fixed_keys``.
+
+        Parameters
+        ----------
+        reset_root_checked : bool, default=False
+            When ``True``, reset ``root`` to ``Checked`` (used for dynamic-only
+            groups like ``ORIGINS``). When ``False``, resync ``root`` tri-state
+            from remaining ``fixed_keys`` rows.
+        """
+        base_count = len(self.fixed_keys)
+        extra_count = self.root.label_item.rowCount() - base_count
+        if extra_count > 0:
+            self.root.label_item.removeRows(base_count, extra_count)
+
+        fixed_set = set(self.fixed_keys)
+        for key in list(self.children):
+            if key not in fixed_set:
+                del self.children[key]
+            else:
+                self.children[key].reset()
+
+        self.root.reset()
+        if reset_root_checked:
+            self.root.label_item.setCheckState(Qt.CheckState.Checked)
+        else:
+            self.sync_root_tristate()
+
+
 class LogMetricsModel(QStandardItemModel):
     """
-    Hierarchical metrics and filter model backing the sidebar QTreeView.
+    Hierarchical metrics and filter model backing the sidebar ``QTreeView``.
 
-    Maintains real-time counts and tri-state checkboxes for:
-    - Root node 'TOTAL': child rows for standard/custom severity levels.
-    - Root node 'ORIGINS': dynamically populated child rows for each logger/module.
+    Maintains real-time counts and tri-state checkboxes for two sections:
+
+    - Root node ``TOTAL``: built-in and dynamically discovered severity levels.
+    - Root node ``ORIGINS``: dynamically discovered logger/module origins.
     """
 
-    LEVELS: ClassVar[list[str]] = [
-        "TOTAL",
-        "TRACE",
-        "DEBUG",
-        "INFO",
-        "SUCCESS",
-        "WARNING",
-        "ERROR",
-        "CRITICAL",
-    ]
+    LEVELS: ClassVar[tuple[str, ...]] = LogSeverity.DEFAULT_LEVELS
 
     checked_levels_changed = Signal(object)
     checked_origins_changed = Signal(object)
@@ -58,35 +294,64 @@ class LogMetricsModel(QStandardItemModel):
         """
         super().__init__(parent)
 
-        self._counts: dict[str, int] = {lvl: 0 for lvl in self.LEVELS}
-        self._metrics_items: dict[str, tuple[QStandardItem, QStandardItem]] = {}
-        self._total_item: QStandardItem | None = None
-
-        self._origin_counts: dict[str, int] = {"ORIGINS": 0}
-        self._origin_items: dict[str, tuple[QStandardItem, QStandardItem]] = {}
-        self._origins_item: QStandardItem | None = None
-
         self._updating_checks: bool = False
         self._colors: _ColorResolver = (
             color_resolver if color_resolver is not None else _ColorResolver()
         )
 
-        self._init_rows()
+        self.setColumnCount(2)
+        self.setHorizontalHeaderLabels(["Filter", "Count"])
+        self._levels = _CounterGroup(
+            self,
+            root_name="TOTAL",
+            fixed_keys=self.LEVELS,
+            color_fn=self._colors.resolve,
+        )
+        self._origins = _CounterGroup(self, root_name="ORIGINS")
+
         self.itemChanged.connect(self._on_item_changed)
 
-    def refresh_colors(self) -> None:
-        """Update ``ForegroundRole`` on all child level items without filter emits."""
-        prev_updating = self._updating_checks
+    @contextmanager
+    def _suspend_check_signals(self) -> Generator[None, None, None]:
+        """Temporarily suppress ``_on_item_changed`` while mutating tree items."""
+        prev = self._updating_checks
         self._updating_checks = True
         try:
-            for lvl, (lvl_item, count_item) in self._metrics_items.items():
-                if lvl == "TOTAL":
-                    continue
-                fg_color = self._colors.resolve(lvl)
-                lvl_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
-                count_item.setData(fg_color, role=Qt.ItemDataRole.ForegroundRole)
+            yield
         finally:
-            self._updating_checks = prev_updating
+            self._updating_checks = prev
+
+    # =========================================================================
+    # Properties
+    # =========================================================================
+
+    @property
+    def level_counts(self) -> dict[str, int]:
+        """Return a snapshot mapping ``"TOTAL"`` and each level to its count."""
+        return {
+            "TOTAL": self._levels.root.count,
+            **{name: row.count for name, row in self._levels.children.items()},
+        }
+
+    @property
+    def checked_levels(self) -> set[str] | None:
+        """Return checked level names, or ``None`` if all levels are checked."""
+        return self._levels.checked_keys()
+
+    @property
+    def checked_origins(self) -> set[str] | None:
+        """Return checked origin names, or ``None`` if all origins are checked."""
+        return self._origins.checked_keys()
+
+    # =========================================================================
+    # Severity colors
+    # =========================================================================
+
+    def refresh_colors(self) -> None:
+        """Update ``ForegroundRole`` on all child level rows without filter emits."""
+        with self._suspend_check_signals():
+            for lvl, row in self._levels.children.items():
+                row.set_foreground(self._colors.resolve(lvl))
 
     def set_dark_mode(self, dark: bool) -> None:
         """
@@ -117,385 +382,25 @@ class LogMetricsModel(QStandardItemModel):
         if self._colors.reset_colors():
             self.refresh_colors()
 
-    def _init_rows(self) -> None:
-        self.setColumnCount(2)
-        self.setHorizontalHeaderLabels(["Filter", "Count"])
-        for lvl in self.LEVELS:
-            self._add_level_row(lvl)
-
-        self._add_origin_row("ORIGINS")
-
     # =========================================================================
-    # Row creation and checkbox checking
+    # Checkbox synchronization
     # =========================================================================
-
-    def _create_tree_row(
-        self,
-        key: str,
-        *,
-        is_root: bool,
-        parent_item: QStandardItem | None,
-        foreground: QColor | None = None,
-    ) -> tuple[QStandardItem, QStandardItem]:
-        """
-        Build a checkable ``(label_item, count_item)`` tree row and attach it.
-
-        Dynamic children inherit ``Unchecked`` when their root parent is
-        currently unchecked so an active "uncheck all" filter stays consistent.
-
-        Parameters
-        ----------
-        key : str
-            Row label and ``UserRole`` identifier.
-        is_root : bool
-            ``True`` for top-level tristate roots (``"TOTAL"`` / ``"ORIGINS"``).
-        parent_item : QStandardItem | None
-            Parent root item for child rows, or ``None`` to append at top level.
-        foreground : QColor | None, optional
-            Optional foreground color applied to both label and count items.
-
-        Returns
-        -------
-        tuple[QStandardItem, QStandardItem]
-            Created ``(label_item, count_item)`` pair.
-        """
-        label_item = QStandardItem(key)
-        label_item.setEditable(False)
-        label_item.setCheckable(True)
-
-        if (
-            not is_root
-            and parent_item is not None
-            and parent_item.checkState() == Qt.CheckState.Unchecked
-        ):
-            initial_state = Qt.CheckState.Unchecked
-        else:
-            initial_state = Qt.CheckState.Checked
-        label_item.setCheckState(initial_state)
-
-        count_item = QStandardItem("0")
-        count_item.setEditable(False)
-
-        label_item.setData(key, role=Qt.ItemDataRole.UserRole)
-        count_item.setData(0, role=Qt.ItemDataRole.UserRole)
-
-        if is_root:
-            label_item.setAutoTristate(True)
-            bold_font = QFont()
-            bold_font.setBold(True)
-            label_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-            count_item.setData(bold_font, role=Qt.ItemDataRole.FontRole)
-        elif foreground is not None:
-            label_item.setData(foreground, role=Qt.ItemDataRole.ForegroundRole)
-            count_item.setData(foreground, role=Qt.ItemDataRole.ForegroundRole)
-
-        if not is_root and parent_item is not None:
-            parent_item.appendRow([label_item, count_item])
-        else:
-            self.appendRow([label_item, count_item])
-
-        return label_item, count_item
-
-    def _add_level_row(self, lvl: str) -> None:
-        """
-        Create a row for ``TOTAL`` (root) or a child severity level.
-
-        Parameters
-        ----------
-        lvl : str
-            Severity level name (``"TOTAL"`` or a normalized level).
-        """
-        prev_updating = self._updating_checks
-        self._updating_checks = True
-        try:
-            self._counts[lvl] = 0
-            is_root = lvl == "TOTAL"
-            fg_color = None if is_root else self._colors.resolve(lvl)
-            pair = self._create_tree_row(
-                lvl,
-                is_root=is_root,
-                parent_item=self._total_item,
-                foreground=fg_color,
-            )
-            if is_root:
-                self._total_item = pair[0]
-            self._metrics_items[lvl] = pair
-        finally:
-            self._updating_checks = prev_updating
-
-    def _add_origin_row(self, origin: str) -> None:
-        """
-        Create a row for ``ORIGINS`` (root) or a child logger/module origin.
-
-        Parameters
-        ----------
-        origin : str
-            Origin key (``"ORIGINS"`` or a cleaned logger/module name).
-        """
-        prev_updating = self._updating_checks
-        self._updating_checks = True
-        try:
-            self._origin_counts[origin] = 0
-            is_root = origin == "ORIGINS"
-            pair = self._create_tree_row(
-                origin,
-                is_root=is_root,
-                parent_item=self._origins_item,
-            )
-            if is_root:
-                self._origins_item = pair[0]
-            self._origin_items[origin] = pair
-        finally:
-            self._updating_checks = prev_updating
 
     def _on_item_changed(self, item: QStandardItem) -> None:
         """Synchronize checkbox states and emit checked levels or origins."""
         if self._updating_checks or item.column() != 0:
             return
 
-        key = item.data(Qt.ItemDataRole.UserRole)
-        if not key:
-            return
+        is_origin = self._origins.owns_item(item)
+        group = self._origins if is_origin else self._levels
 
-        is_origin: bool = (
-            item is self._origins_item or item.parent() is self._origins_item
-        )
-        root_item = self._origins_item if is_origin else self._total_item
-        root_key = "ORIGINS" if is_origin else "TOTAL"
-        items_dict = self._origin_items if is_origin else self._metrics_items
-
-        self._updating_checks = True
-
-        try:
-            if key == root_key:
-                # User clicked TOTAL -> apply its state to all child levels
-                target_state = item.checkState()
-
-                if target_state == Qt.CheckState.PartiallyChecked:
-                    target_state = Qt.CheckState.Checked
-                    item.setCheckState(target_state)
-
-                for name, (child_item, _) in items_dict.items():
-                    if name != root_key:
-                        child_item.setCheckState(target_state)
-
-            else:
-                # User clicked a child level -> recalculate TOTAL tri-state
-                child_states = [
-                    child_item.checkState()
-                    for name, (child_item, _) in items_dict.items()
-                    if name != root_key
-                ]
-
-                if root_item is not None and child_states:
-                    if all(s == Qt.CheckState.Checked for s in child_states):
-                        root_item.setCheckState(Qt.CheckState.Checked)
-                    elif all(s == Qt.CheckState.Unchecked for s in child_states):
-                        root_item.setCheckState(Qt.CheckState.Unchecked)
-                    else:
-                        root_item.setCheckState(Qt.CheckState.PartiallyChecked)
-
-        finally:
-            self._updating_checks = False
+        with self._suspend_check_signals():
+            group.apply_item_toggle(item)
 
         if is_origin:
-            self.checked_origins_changed.emit(self.get_checked_origins())
+            self.checked_origins_changed.emit(self.checked_origins)
         else:
-            self.checked_levels_changed.emit(self.get_checked_levels())
-
-    def get_checked_levels(self) -> set[str] | None:
-        """Return the set of checked level names, or None if all levels are checked."""
-        total_children = len(self._metrics_items) - 1
-        checked = {
-            name
-            for name, (item, _) in self._metrics_items.items()
-            if name != "TOTAL" and item.checkState() == Qt.CheckState.Checked
-        }
-        if len(checked) == total_children:
-            return None  # All levels enabled (no filtering needed)
-        return checked
-
-    # =========================================================================
-    # Increment counts
-    # =========================================================================
-
-    def increment(self, level: str, count: int = 1) -> None:
-        """
-        Adjust the count for a specific severity level and ``TOTAL``.
-
-        Counts are clamped to a minimum of ``0``. Passing the reserved root
-        key ``"TOTAL"`` is ignored to prevent double-counting.
-
-        Parameters
-        ----------
-        level : str
-            Severity level name (normalized via ``LogSeverity.normalize``).
-        count : int, default=1
-            Delta to apply (positive to increment, negative to decrement).
-        """
-        norm_level = LogSeverity.normalize(level)
-        if norm_level == "TOTAL":
-            return
-        if norm_level not in self._metrics_items:
-            self._add_level_row(norm_level)
-            self.checked_levels_changed.emit(self.get_checked_levels())
-        self._counts[norm_level] = max(0, self._counts[norm_level] + count)
-        self._counts["TOTAL"] = max(0, self._counts["TOTAL"] + count)
-        self._metrics_items[norm_level][1].setText(str(self._counts[norm_level]))
-        self._metrics_items["TOTAL"][1].setText(str(self._counts["TOTAL"]))
-
-    def _adjust_batch(self, entries: Sequence[LogEntry], sign: Literal[1, -1]) -> None:
-        """
-        Adjust level and origin counters for a batch of entries.
-
-        Parameters
-        ----------
-        entries : Sequence[LogEntry]
-            Log entries to tally.
-        sign : Literal[1, -1]
-            ``1`` to increment counts or ``-1`` to decrement counts.
-        """
-        if not entries:
-            return
-
-        batch_counts: dict[str, int] = {}
-        origin_counts: dict[str, int] = {}
-        for entry in entries:
-            lvl = LogSeverity.normalize(entry.level)
-            batch_counts[lvl] = batch_counts.get(lvl, 0) + 1
-            orig = entry.origin.strip() if entry.origin else "(default)"
-            origin_counts[orig] = origin_counts.get(orig, 0) + 1
-
-        for lvl, count in batch_counts.items():
-            self.increment(lvl, sign * count)
-
-        for orig, count in origin_counts.items():
-            self.increment_origin(orig, sign * count)
-
-    def increment_batch(self, entries: Sequence[LogEntry]) -> None:
-        """
-        Increment metrics from a batch of ``LogEntry`` objects in a single pass.
-
-        Parameters
-        ----------
-        entries : Sequence[LogEntry]
-            Sequence of ``LogEntry`` instances.
-        """
-        self._adjust_batch(entries, 1)
-
-    def decrement_batch(self, entries: Sequence[LogEntry]) -> None:
-        """
-        Decrement metrics for a batch of evicted ``LogEntry`` objects.
-
-        Parameters
-        ----------
-        entries : Sequence[LogEntry]
-            Sequence of evicted ``LogEntry`` instances.
-        """
-        self._adjust_batch(entries, -1)
-
-    def increment_origin(self, origin: str, count: int = 1) -> None:
-        """
-        Adjust the count for a specific logger/module origin and ``ORIGINS``.
-
-        Counts are clamped to a minimum of ``0``. Passing the reserved root
-        key ``"ORIGINS"`` is ignored to prevent double-counting.
-
-        Parameters
-        ----------
-        origin : str
-            Logger or module name string (empty strings map to ``"(default)"``).
-        count : int, default=1
-            Delta to apply (positive to increment, negative to decrement).
-        """
-        clean_origin: str = origin.strip() if origin else "(default)"
-        if clean_origin == "ORIGINS":
-            return
-        if clean_origin not in self._origin_items:
-            self._add_origin_row(clean_origin)
-            self.checked_origins_changed.emit(self.get_checked_origins())
-        self._origin_counts[clean_origin] = max(
-            0, self._origin_counts[clean_origin] + count
-        )
-        self._origin_counts["ORIGINS"] = max(0, self._origin_counts["ORIGINS"] + count)
-        self._origin_items[clean_origin][1].setText(
-            str(self._origin_counts[clean_origin])
-        )
-        self._origin_items["ORIGINS"][1].setText(str(self._origin_counts["ORIGINS"]))
-
-    def clear_metrics(self) -> None:
-        """
-        Reset all counts to zero and prune dynamic custom-level and origin rows.
-
-        Retains the built-in ``LEVELS`` rows and the ``ORIGINS`` root while
-        removing stale dynamic children from previous files or sessions via
-        batch ``removeRows()`` calls. Emits ``checked_levels_changed`` or
-        ``checked_origins_changed`` if pruning changed the active filter sets.
-        """
-        prev_checked_levels = self.get_checked_levels()
-        prev_checked_origins = self.get_checked_origins()
-        base_levels = set(self.LEVELS)
-
-        prev_updating = self._updating_checks
-        self._updating_checks = True
-        try:
-            # Remove dynamically added custom level rows beyond the built-in levels
-            if self._total_item is not None:
-                base_child_count = len(self.LEVELS) - 1
-                extra_count = self._total_item.rowCount() - base_child_count
-                if extra_count > 0:
-                    self._total_item.removeRows(base_child_count, extra_count)
-
-            for lvl in list(self._counts):
-                if lvl not in base_levels:
-                    del self._counts[lvl]
-                    self._metrics_items.pop(lvl, None)
-                else:
-                    self._counts[lvl] = 0
-
-            for _, count_item in self._metrics_items.values():
-                count_item.setText("0")
-
-            # Sync TOTAL tri-state from remaining built-in levels
-            if self._total_item is not None:
-                child_states = [
-                    item.checkState()
-                    for name, (item, _) in self._metrics_items.items()
-                    if name != "TOTAL"
-                ]
-                if all(s == Qt.CheckState.Checked for s in child_states):
-                    self._total_item.setCheckState(Qt.CheckState.Checked)
-                elif all(s == Qt.CheckState.Unchecked for s in child_states):
-                    self._total_item.setCheckState(Qt.CheckState.Unchecked)
-                else:
-                    self._total_item.setCheckState(Qt.CheckState.PartiallyChecked)
-
-            # Remove all dynamic origin child rows and reset ORIGINS root
-            if self._origins_item is not None:
-                origin_child_count = self._origins_item.rowCount()
-                if origin_child_count > 0:
-                    self._origins_item.removeRows(0, origin_child_count)
-                self._origins_item.setCheckState(Qt.CheckState.Checked)
-
-            for orig in list(self._origin_counts):
-                if orig != "ORIGINS":
-                    del self._origin_counts[orig]
-                    self._origin_items.pop(orig, None)
-                else:
-                    self._origin_counts[orig] = 0
-
-            for _, count_item in self._origin_items.values():
-                count_item.setText("0")
-        finally:
-            self._updating_checks = prev_updating
-
-        new_checked_levels = self.get_checked_levels()
-        if new_checked_levels != prev_checked_levels:
-            self.checked_levels_changed.emit(new_checked_levels)
-
-        new_checked_origins = self.get_checked_origins()
-        if new_checked_origins != prev_checked_origins:
-            self.checked_origins_changed.emit(new_checked_origins)
+            self.checked_levels_changed.emit(self.checked_levels)
 
     def set_level_checked(self, level: str, checked: bool) -> bool:
         """
@@ -515,12 +420,7 @@ class LogMetricsModel(QStandardItemModel):
         """
         clean = level.strip().upper()
         key = "TOTAL" if clean == "TOTAL" else LogSeverity.normalize(level)
-        pair = self._metrics_items.get(key)
-        if pair is None:
-            return False
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        pair[0].setCheckState(state)
-        return True
+        return self._levels.set_checked(key, checked)
 
     def set_origin_checked(self, origin: str, checked: bool) -> bool:
         """
@@ -539,50 +439,113 @@ class LogMetricsModel(QStandardItemModel):
             ``True`` if the origin row exists and was updated, ``False`` otherwise.
         """
         key = origin.strip() if origin else "(default)"
-        pair = self._origin_items.get(key)
-        if pair is None:
-            return False
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        pair[0].setCheckState(state)
-        return True
+        return self._origins.set_checked(key, checked)
 
-    def get_count(self, severity: str) -> int:
+    # =========================================================================
+    # Count updates & resets
+    # =========================================================================
+
+    def update_counts(
+        self,
+        added: Sequence[LogEntry] = (),
+        removed: Sequence[LogEntry] = (),
+    ) -> None:
         """
-        Get the current count for a given severity level.
+        Update severity and origin counters for added and/or evicted entries.
+
+        Tallies net deltas in a single pass and coalesces
+        ``checked_levels_changed`` / ``checked_origins_changed`` to at most one
+        emission per call when new custom levels or origins appear.
 
         Parameters
         ----------
-        severity : str
-            Severity string ('TOTAL', 'ERROR', etc.).
-
-        Returns
-        -------
-        int
-            Current integer count.
+        added : Sequence[LogEntry], optional
+            Newly appended log entries (each contributes ``+1``).
+        removed : Sequence[LogEntry], optional
+            Evicted log entries (each contributes ``-1``).
         """
-        return self._counts.get(severity.upper(), 0)
+        if not added and not removed:
+            return
 
-    def get_all_counts(self) -> dict[str, int]:
+        level_deltas: dict[str, int] = {}
+        origin_deltas: dict[str, int] = {}
+
+        for entries, sign in ((added, 1), (removed, -1)):
+            for entry in entries:
+                level_deltas[entry.level] = level_deltas.get(entry.level, 0) + sign
+                orig = entry.origin.strip() if entry.origin else "(default)"
+                origin_deltas[orig] = origin_deltas.get(orig, 0) + sign
+
+        levels_added = False
+        origins_added = False
+        with self._suspend_check_signals():
+            for lvl, delta in level_deltas.items():
+                if self._levels.adjust(lvl, delta, color=self._colors.resolve(lvl)):
+                    levels_added = True
+            for orig, delta in origin_deltas.items():
+                if self._origins.adjust(orig, delta):
+                    origins_added = True
+
+        if levels_added:
+            self.checked_levels_changed.emit(self.checked_levels)
+        if origins_added:
+            self.checked_origins_changed.emit(self.checked_origins)
+
+    def clear_metrics(self) -> None:
         """
-        Get a copy of all severity counts.
+        Reset all counts to zero and prune dynamic custom-level and origin rows.
 
-        Returns
-        -------
-        dict[str, int]
-            Dictionary mapping severity levels to their counts.
+        Retains the built-in ``LEVELS`` rows and the ``ORIGINS`` root while
+        removing stale dynamic children from previous files or sessions. Emits
+        ``checked_levels_changed`` or ``checked_origins_changed`` if pruning
+        changed the active filter sets.
         """
-        return dict(self._counts)
+        prev_levels = self.checked_levels
+        prev_origins = self.checked_origins
 
-    def get_checked_origins(self) -> set[str] | None:
-        """Return checked origin names, or None if all origins are checked."""
-        total_children = len(self._origin_items) - 1
-        if total_children <= 0:
-            return None
-        checked = {
-            name
-            for name, (item, _) in self._origin_items.items()
-            if name != "ORIGINS" and item.checkState() == Qt.CheckState.Checked
-        }
-        if len(checked) == total_children:
-            return None
-        return checked
+        with self._suspend_check_signals():
+            self._levels.clear(reset_root_checked=False)
+            self._origins.clear(reset_root_checked=True)
+
+        new_levels = self.checked_levels
+        if new_levels != prev_levels:
+            self.checked_levels_changed.emit(new_levels)
+
+        new_origins = self.checked_origins
+        if new_origins != prev_origins:
+            self.checked_origins_changed.emit(new_origins)
+
+    def replace_all(self, entries: Sequence[LogEntry]) -> None:
+        """
+        Replace all metrics with ``entries`` while preserving active origin filters.
+
+        Used on full-buffer overflow so evicted origins are pruned without
+        resetting unchecked origin checkboxes or an unchecked ``ORIGINS`` root.
+
+        Parameters
+        ----------
+        entries : Sequence[LogEntry]
+            Kept log entries to tally after an overflow reset.
+        """
+        origins_root_unchecked = (
+            self._origins.root.label_item.checkState() == Qt.CheckState.Unchecked
+        )
+        unchecked_origins = self._origins.unchecked_keys()
+
+        self.clear_metrics()
+
+        if origins_root_unchecked:
+            with self._suspend_check_signals():
+                self._origins.root.label_item.setCheckState(Qt.CheckState.Unchecked)
+
+        self.update_counts(added=entries)
+
+        if unchecked_origins and not origins_root_unchecked:
+            with self._suspend_check_signals():
+                for orig in unchecked_origins:
+                    if orig in self._origins.children:
+                        self._origins.children[orig].label_item.setCheckState(
+                            Qt.CheckState.Unchecked
+                        )
+                self._origins.sync_root_tristate()
+            self.checked_origins_changed.emit(self.checked_origins)
