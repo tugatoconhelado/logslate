@@ -21,20 +21,29 @@ class TestCLIArgParsing:
         assert args.file is None
         assert args.demo is False
         assert args.max_entries == 10_000
-        assert args.theme == "auto"
+        assert args.colors == "auto"
 
     def test_positional_file_and_all_flags(self):
         args = parse_args(
-            ["server.log", "--demo", "--max-entries", "2500", "--theme", "light"]
+            ["server.log", "--demo", "--max-entries", "2500", "--colors", "light"]
         )
         assert args.file == Path("server.log")
         assert args.demo is True
         assert args.max_entries == 2500
-        assert args.theme == "light"
+        assert args.colors == "light"
 
-    def test_invalid_theme_exits_with_code_2(self):
+    def test_invalid_colors_exits_with_code_2(self):
         with pytest.raises(SystemExit) as exc_info:
-            parse_args(["--theme", "neon"])
+            parse_args(["--colors", "neon"])
+        assert exc_info.value.code == 2
+
+    def test_min_valid_max_entries_is_accepted(self):
+        assert parse_args(["--max-entries", "10"]).max_entries == 10
+
+    @pytest.mark.parametrize("raw", ["0", "-5", "9", "abc"])
+    def test_invalid_max_entries_exits_with_code_2(self, raw: str):
+        with pytest.raises(SystemExit) as exc_info:
+            parse_args(["--max-entries", raw])
         assert exc_info.value.code == 2
 
 
@@ -73,7 +82,7 @@ class TestRunApp:
             for viewer in created:
                 viewer.close()
 
-    def test_run_app_valid_file_and_light_theme(
+    def test_run_app_valid_file_and_light_colors(
         self, qapp, tmp_path: Path, monkeypatch
     ):
         created: list[LogViewerWidget] = []
@@ -82,23 +91,25 @@ class TestRunApp:
         log_file = tmp_path / "sample.log"
         log_file.write_text("2024-06-01 10:00:00 - INFO - Hello\n", encoding="utf-8")
 
-        exit_code = run_app([str(log_file), "--theme", "light", "--max-entries", "500"])
+        exit_code = run_app(
+            [str(log_file), "--colors", "light", "--max-entries", "500"]
+        )
 
         try:
             assert exit_code == 0
             assert len(created) == 1
             viewer = created[0]
             assert viewer.windowTitle() == "LogSlate - sample.log"
-            assert viewer.table_model._max_entries == 500
+            assert viewer.table_model.max_entries == 500
         finally:
             for viewer in created:
                 viewer.close()
 
-    def test_run_app_demo_mode_and_dark_theme(self, qapp, monkeypatch):
+    def test_run_app_demo_mode_and_dark_colors(self, qapp, monkeypatch):
         created: list[LogViewerWidget] = []
         self._patch_exec(monkeypatch, created)
 
-        exit_code = run_app(["--demo", "--theme", "dark"])
+        exit_code = run_app(["--demo", "--colors", "dark"])
 
         try:
             assert exit_code == 0

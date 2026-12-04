@@ -234,7 +234,7 @@ class TestLogTableModel:
         assert table_model.toggle_expansion(-1) is False
         assert table_model.toggle_expansion(0) is False
         assert table_model.toggle_expansion(99) is False
-        assert table_model._expanded_rows == set()
+        assert table_model.expanded_rows == frozenset()
 
 
 def _find_child_pair(metrics_model: LogMetricsModel, root_row: int, label: str):

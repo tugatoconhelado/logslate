@@ -61,7 +61,7 @@ class LogTableModel(QAbstractTableModel):
 
         self._max_entries: int = max(10, max_entries)
         self._entries: list[LogEntry] = []
-        self._expanded_rows: set[int] = set()
+        self._expanded_rows: dict[int, int] = {}  # source_row, id(entry)
         self._colors: _ColorResolver = (
             color_resolver if color_resolver is not None else _ColorResolver()
         )
@@ -260,8 +260,10 @@ class LogTableModel(QAbstractTableModel):
             self.beginRemoveRows(QModelIndex(), 0, overflow - 1)
             del self._entries[:overflow]
             if self._expanded_rows:
-                self._expanded_rows: set[int] = {
-                    r - overflow for r in self._expanded_rows if r >= overflow
+                self._expanded_rows: dict[int, int] = {
+                    r - overflow: eid
+                    for r, eid in self._expanded_rows.items()
+                    if r >= overflow
                 }
             self.endRemoveRows()
 
@@ -292,6 +294,11 @@ class LogTableModel(QAbstractTableModel):
         """Return a read-only snapshot of currently expanded source row indices."""
         return frozenset(self._expanded_rows)
 
+    @property
+    def expanded_row_ids(self) -> dict[int, int]:
+        """Return a snapshot mapping expanded source row indices to entry IDs."""
+        return dict(self._expanded_rows)
+
     def toggle_expansion(self, row: int) -> bool:
         """
         Toggle multi-line expansion state for a source row.
@@ -310,10 +317,10 @@ class LogTableModel(QAbstractTableModel):
         if not (0 <= row < len(self._entries)):
             return False
         if row in self._expanded_rows:
-            self._expanded_rows.remove(row)
+            del self._expanded_rows[row]
             expanded = False
         else:
-            self._expanded_rows.add(row)
+            self._expanded_rows[row] = id(self._entries[row])
             expanded = True
         msg_index = self.index(row, self.COL_MSG)
         self.dataChanged.emit(msg_index, msg_index, [Qt.ItemDataRole.DisplayRole])

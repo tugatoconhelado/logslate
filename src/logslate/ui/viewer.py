@@ -120,7 +120,7 @@ class LogViewerWidget(QWidget):
 
         self._auto_scroll: bool = True
         self._updating_view: bool = False
-        self._loading_file: bool = False
+        self._quit_hook_connected: bool = False
         self._pending_logs: list[LogEntry] = []
 
         self._flush_timer = QTimer(self)
@@ -163,9 +163,7 @@ class LogViewerWidget(QWidget):
         if colors is not None:
             self.set_colors(colors)
 
-        app = QCoreApplication.instance()
-        if app is not None:
-            app.aboutToQuit.connect(self.shutdown)
+        self._ensure_quit_hook()
 
     # =========================================================================
     # UI connections and visibility
@@ -278,6 +276,7 @@ class LogViewerWidget(QWidget):
         self._file_loader.progress_message.connect(self._update_status_lbl)
         self._file_loader.load_completed.connect(self._on_file_read_finished)
         self._file_loader.load_error.connect(self._on_file_read_error)
+        self._file_loader.validation_error.connect(self._on_file_validation_error)
 
     def setup_shortcuts(self) -> None:
         """
@@ -489,7 +488,6 @@ class LogViewerWidget(QWidget):
     def clear_table(self) -> None:
         """Stop any active file load and clear all log entries and metrics."""
         self._file_loader.stop()
-        self._loading_file = False
         self._toolbar.set_open_button_enabled(True)
         self._flush_timer.stop()
         self._row_heights.reset()
@@ -524,6 +522,8 @@ class LogViewerWidget(QWidget):
 
         scrollbar: QScrollBar = self.log_table.verticalScrollBar()
         max_value: int = scrollbar.maximum()
+        if max_value == 0:
+            return
         if value >= max_value:
             if not self._auto_scroll:
                 self.set_auto_scroll(True)
@@ -779,6 +779,8 @@ class LogViewerWidget(QWidget):
             for idx in sorted(selection, key=lambda x: x.row())
         ]
         valid_entries: list[LogEntry] = [e for e in entries if e is not None]
+        if not valid_entries:
+            return
         self._export_entries_with_dialog("Export Selected Logs", valid_entries)
 
     # =========================================================================
@@ -829,6 +831,7 @@ class LogViewerWidget(QWidget):
             if parser is not None
             else LogParser(extra_levels=self._color_resolver.custom_level_names)
         )
+        self._ensure_quit_hook()
         self._file_loader.load(
             file_path,
             parser=effective_parser,
@@ -838,7 +841,6 @@ class LogViewerWidget(QWidget):
     @Slot(str)
     def _on_file_load_started(self, file_path: str) -> None:
         """Update status, disable the Open button, and emit ``file_load_started``."""
-        self._loading_file = True
         self._update_status_lbl(f"Loading {Path(file_path).name}...")
         self._toolbar.set_open_button_enabled(False)
         self.file_load_started.emit(file_path)
@@ -846,40 +848,23 @@ class LogViewerWidget(QWidget):
     @Slot(int)
     def _on_file_read_finished(self, total_entries: int) -> None:
         """Re-enable Open, refresh status, and emit ``file_load_completed``."""
-        self._loading_file = False
         self._toolbar.set_open_button_enabled(True)
         self._update_status()
         self.file_load_completed.emit(total_entries)
 
     @Slot(str)
     def _on_file_read_error(self, err_msg: str) -> None:
-        """
-        Handle synchronous path validation errors and async background read errors.
-
-        Distinguishes between the two using ``_loading_file``:
-
-        - **Synchronous validation failure** (``_loading_file`` is ``False`` because
-          ``load_started`` never fired): updates the status bar and emits
-          ``file_load_error`` without popping a blocking modal ``QMessageBox`` so
-          programmatic callers passing an invalid path to a visible embedded widget
-          are not blocked by a dialog.
-        - **Asynchronous background read error** (``_loading_file`` is ``True``):
-          re-enables the Open button, updates the status bar with an error prefix,
-          emits ``file_load_error``, and shows a warning dialog if visible.
-        """
-        was_async_load = self._loading_file
-        self._loading_file = False
-
-        if not was_async_load:
-            # Validation failed before any thread started — keep non-modal.
-            self._update_status_lbl(err_msg)
-            self.file_load_error.emit(err_msg)
-            return
-
+        """Handle asynchronous background file-read errors."""
         self._toolbar.set_open_button_enabled(True)
         self._update_status_lbl(f"Error loading file: {err_msg}")
         self.file_load_error.emit(err_msg)
         self._show_warning("Log File Read Error", err_msg)
+
+    @Slot(str)
+    def _on_file_validation_error(self, err_msg: str) -> None:
+        """Handle synchronous path validation errors without blocking modals."""
+        self._update_status_lbl(err_msg)
+        self.file_load_error.emit(err_msg)
 
     # -------------------------------------------------------------------------
     # Status & dialogs
@@ -941,6 +926,15 @@ class LogViewerWidget(QWidget):
     # Shutdown
     # -------------------------------------------------------------------------
 
+    def _ensure_quit_hook(self) -> None:
+        """Connect ``QCoreApplication.aboutToQuit`` to ``shutdown`` once."""
+        if self._quit_hook_connected:
+            return
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
+            self._quit_hook_connected = True
+
     @Slot()
     def shutdown(self) -> None:
         """
@@ -954,8 +948,15 @@ class LogViewerWidget(QWidget):
         self._toolbar.stop_timers()
         self._row_heights.stop()
         self._file_loader.stop()
-        self._loading_file = False
         self._toolbar.set_open_button_enabled(True)
+        if self._quit_hook_connected:
+            app = QCoreApplication.instance()
+            if app is not None:
+                try:
+                    app.aboutToQuit.disconnect(self.shutdown)
+                except RuntimeError:
+                    pass
+            self._quit_hook_connected = False
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure timers and background threads stop when the widget closes."""

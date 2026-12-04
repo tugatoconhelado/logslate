@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ..reader import LogFileReaderThread, LogParser
 from ..types import LogEntry
+
+_orphaned_threads: set[LogFileReaderThread] = set()
 
 
 class _FileLoadController(QObject):
@@ -32,7 +35,9 @@ class _FileLoadController(QObject):
     load_completed : Signal(int)
         Emitted with the total number of parsed entries when reading completes.
     load_error : Signal(str)
-        Emitted with an error message on validation failure or read error.
+        Emitted with an error message on read error.
+    validation_error: Signal(str)
+        Emitted for synchronous path validation errors.
     """
 
     load_started = Signal(str)
@@ -41,6 +46,7 @@ class _FileLoadController(QObject):
     progress_message = Signal(str)
     load_completed = Signal(int)
     load_error = Signal(str)
+    validation_error = Signal(str)
 
     def __init__(
         self,
@@ -78,7 +84,7 @@ class _FileLoadController(QObject):
         Validate ``file_path`` and start asynchronous background reading.
 
         Any in-progress reader thread is cancelled first. If ``file_path`` does
-        not exist or is not a regular file, ``load_error`` is emitted
+        not exist or is not a regular file, ``validation_error`` is emitted
         synchronously and ``before_start`` is not called.
 
         Parameters
@@ -102,12 +108,12 @@ class _FileLoadController(QObject):
         path_obj = Path(file_path)
         if not path_obj.exists():
             msg = f"File {file_path} not found."
-            self.load_error.emit(msg)
+            self.validation_error.emit(msg)
             return False
 
         if not path_obj.is_file():
             msg = f"Invalid path: '{file_path}' is not a regular file."
-            self.load_error.emit(msg)
+            self.validation_error.emit(msg)
             return False
 
         self.stop()
@@ -154,7 +160,12 @@ class _FileLoadController(QObject):
         try:
             if thread.isRunning():
                 thread.cancel()
-                thread.wait(2000)
+                if not thread.wait(2000):
+                    thread.setParent(None)
+                    _orphaned_threads.add(thread)
+                    thread.finished.connect(partial(_orphaned_threads.discard, thread))
+                    if not thread.isRunning():
+                        _orphaned_threads.discard(thread)
         except RuntimeError:
             pass
 

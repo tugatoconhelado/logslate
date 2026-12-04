@@ -89,8 +89,8 @@ logslate
 # Open a log file directly
 logslate /path/to/app.log
 
-# Preview with live simulated logs (and optional theme/buffer flags)
-logslate --demo --theme light --max-entries 5000
+# Preview with live simulated logs (and optional color/buffer flags)
+logslate --demo --colors light --max-entries 5000
 
 # Or invoke via Python module
 python -m logslate --demo

@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import threading
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
@@ -355,7 +356,7 @@ class LogFileReaderThread(QThread):
         super().__init__(parent)
         self._file_path = Path(file_path)
         self._chunk_size = max(10, chunk_size)
-        self._is_cancelled = False
+        self._cancel_event = threading.Event()
         self._parser: LogParser = parser if parser is not None else LogParser()
 
     def cancel(self) -> None:
@@ -365,12 +366,12 @@ class LogFileReaderThread(QThread):
         Sets both the internal cancellation flag (for pre-start cancellation)
         and Qt's thread-safe interruption flag via ``requestInterruption()``.
         """
-        self._is_cancelled = True
+        self._cancel_event.set()
         self.requestInterruption()
 
     def _should_stop(self) -> bool:
         """Return whether cancellation or Qt thread interruption was requested."""
-        return self._is_cancelled or self.isInterruptionRequested()
+        return self._cancel_event.is_set() or self.isInterruptionRequested()
 
     def run(self) -> None:
         """

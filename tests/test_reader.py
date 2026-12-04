@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -549,9 +550,12 @@ class TestLogFileReaderThread:
         reader = LogFileReaderThread(log_file, chunk_size=10)
         reader.finished_reading.connect(finished.append)
         reader.error_occurred.connect(errors.append)
+        assert isinstance(reader._cancel_event, threading.Event)
+        assert reader._cancel_event.is_set() is False
 
         # Cancel immediately before starting so run() breaks on the first iteration
         reader.cancel()
+        assert reader._cancel_event.is_set() is True
         with qtbot.waitSignal(reader.finished, timeout=3000):
             reader.start()
 

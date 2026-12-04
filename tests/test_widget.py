@@ -1,4 +1,13 @@
-from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt, Signal
+import warnings
+
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QItemSelectionModel,
+    QObject,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 from logslate import LogColors, LogEntry, LogParser, LogViewerWidget
@@ -369,6 +378,45 @@ class TestLogViewerWidget:
         assert viewer.status_lbl.text() == errors[0]
         assert modal_calls == []
 
+    def test_invalid_path_during_active_load_is_non_modal_and_preserves_load(
+        self, viewer, tmp_path, qtbot, monkeypatch
+    ):
+        """Sync validation failure mid-load stays non-modal and leaves load intact."""
+        from PySide6.QtWidgets import QMessageBox
+
+        modal_calls: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "warning",
+            lambda _parent, title, text: modal_calls.append((title, text)),
+        )
+
+        big_file = tmp_path / "big.log"
+        big_file.write_text(
+            "2024-06-01 10:00:00 - INFO - Sample log line\n" * 2000,
+            encoding="utf-8",
+        )
+
+        viewer.show()
+        errors: list[str] = []
+        viewer.file_load_error.connect(errors.append)
+
+        assert not hasattr(viewer, "_loading_file")
+
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=5000):
+            viewer.load_log_file(big_file)
+            assert viewer.toolbar.open_btn.isEnabled() is False
+
+            # Trigger sync validation failure while the active load is running
+            viewer.load_log_file(tmp_path / "missing.log")
+            assert modal_calls == []
+            assert viewer.toolbar.open_btn.isEnabled() is False
+            assert len(errors) == 1
+            assert "not found" in errors[0].lower()
+
+        assert viewer.toolbar.open_btn.isEnabled() is True
+        assert viewer.table_model.rowCount() == 2000
+
     def test_load_log_file_and_shutdown_cleans_up_thread(self, viewer, tmp_path, qtbot):
         """Loading a valid file populates entries and shutdown() is safe."""
         log_file = tmp_path / "sample.log"
@@ -408,17 +456,18 @@ class TestLogViewerWidget:
         viewer.flush_pending_logs()
 
         default_h = viewer._default_row_height
+        error_entry_id = id(entries[2])
         # Expand row 2 (the multi-line ERROR entry)
         viewer._row_heights.toggle_expansion(viewer.filter_model.index(2, 0))
         expanded_h = viewer.log_table.rowHeight(2)
         assert expanded_h > default_h
-        assert viewer._row_heights._sized_proxy_rows == {2: 2}
+        assert viewer._row_heights._sized_proxy_rows == {2: error_entry_id}
 
         # Filter to ERROR -> expanded entry moves from visual row 2 to visual row 0
         viewer.filter_model.set_allowed_levels({"ERROR"})
         assert viewer.filter_model.rowCount() == 1
         assert viewer.log_table.rowHeight(0) > default_h
-        assert viewer._row_heights._sized_proxy_rows == {0: 2}
+        assert viewer._row_heights._sized_proxy_rows == {0: error_entry_id}
 
         # Filter to INFO -> ERROR is hidden; all visible rows must be default height
         viewer.filter_model.set_allowed_levels({"INFO"})
@@ -431,7 +480,7 @@ class TestLogViewerWidget:
         viewer.filter_model.set_allowed_levels(None)
         assert viewer.log_table.rowHeight(0) == default_h
         assert viewer.log_table.rowHeight(2) > default_h
-        assert viewer._row_heights._sized_proxy_rows == {2: 2}
+        assert viewer._row_heights._sized_proxy_rows == {2: error_entry_id}
 
         # Clear table resets tracking
         viewer.clear_table()
@@ -449,9 +498,12 @@ class TestLogViewerWidget:
         widget.flush_pending_logs()
 
         default_h = widget._default_row_height
+        expanded_entry = widget.table_model.get_entry(5)
+        assert expanded_entry is not None
+        expanded_entry_id = id(expanded_entry)
         widget._row_heights.toggle_expansion(widget.filter_model.index(5, 0))
         assert widget.log_table.rowHeight(5) > default_h
-        assert widget._row_heights._sized_proxy_rows == {5: 5}
+        assert widget._row_heights._sized_proxy_rows == {5: expanded_entry_id}
 
         # Push 2 more entries -> evicts rows 0..1, shifting row 5 to row 3
         for i in range(2):
@@ -460,7 +512,7 @@ class TestLogViewerWidget:
             )
         widget.flush_pending_logs()
 
-        assert widget._row_heights._sized_proxy_rows == {3: 3}
+        assert widget._row_heights._sized_proxy_rows == {3: expanded_entry_id}
         assert widget.log_table.rowHeight(3) > default_h
         assert widget.log_table.rowHeight(5) == default_h
 
@@ -719,3 +771,78 @@ class TestLogViewerWidget:
             ("ERROR", "payments", "Card declined"),
             ("INFO", "auth", "Token refreshed"),
         ]
+
+    def test_shutdown_disconnects_about_to_quit_and_load_reconnects(
+        self, viewer, tmp_path, qtbot
+    ):
+        """shutdown() disconnects aboutToQuit cleanly and load_log_file reconnects."""
+        app = QCoreApplication.instance()
+        assert app is not None
+        assert viewer._quit_hook_connected is True
+
+        viewer.shutdown()
+        assert viewer._quit_hook_connected is False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            try:
+                still_connected = bool(app.aboutToQuit.disconnect(viewer.shutdown))
+            except RuntimeError:
+                still_connected = False
+        assert still_connected is False
+
+        # Repeated shutdown() calls remain safe and idempotent
+        viewer.shutdown()
+
+        # Re-loading a file on a reused widget re-attaches the quit hook
+        log_file = tmp_path / "reused.log"
+        log_file.write_text("2024-06-01 10:00:00 - INFO - Again\n", encoding="utf-8")
+        with qtbot.waitSignal(viewer.file_load_completed, timeout=3000):
+            viewer.load_log_file(log_file)
+        assert viewer._quit_hook_connected is True
+
+    def test_smart_autoscroll_stays_disabled_when_scrollbar_maximum_is_zero(
+        self, viewer, qtbot
+    ):
+        """Filtering to fit the viewport does not re-enable unchecked auto-scroll."""
+        viewer.resize(800, 200)
+        viewer.show()
+        for i in range(50):
+            viewer.handle_log(
+                LogEntry(timestamp="10:00:00", level="INFO", message=f"Row {i}")
+            )
+        viewer.flush_pending_logs()
+
+        scrollbar = viewer.log_table.verticalScrollBar()
+        assert scrollbar.maximum() > 0
+        scrollbar.setValue(0)
+        assert viewer._auto_scroll is False
+
+        # Filter down to a single row so scrollbar.maximum() drops to 0
+        viewer.filter_text("^Row 0$")
+        qtbot.waitUntil(lambda: scrollbar.maximum() == 0, timeout=1000)
+        viewer._check_smart_auto_scroll(0)
+        assert viewer._auto_scroll is False
+        assert viewer.toolbar.autoscroll_check.isChecked() is False
+
+    def test_export_selected_rows_skips_dialog_when_no_valid_entries(
+        self, viewer, sample_entries, monkeypatch
+    ):
+        """_export_selected_rows skips Save dialog if no valid entries resolve."""
+        from PySide6.QtWidgets import QFileDialog
+
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        viewer.log_table.selectRow(0)
+        monkeypatch.setattr(viewer.table_model, "get_entry", lambda _row: None)
+
+        dialog_calls: list[str] = []
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *args, **kwargs: (dialog_calls.append("called") or "", ""),
+        )
+
+        viewer._export_selected_rows()
+        assert dialog_calls == []
