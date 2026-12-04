@@ -150,6 +150,91 @@ class TestQtLogHandler:
         finally:
             test_logger.removeHandler(handler)
 
+    def test_invalid_target_raises_type_error(self):
+        """Passing a non-callable, non-signal target fails eagerly with TypeError."""
+        with pytest.raises(TypeError, match="target"):
+            QtLogHandler(123)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="target"):
+            QtLoguruSink("not callable")  # ty: ignore[invalid-argument-type]
+
+    def test_init_accepts_level_argument(self):
+        """QtLogHandler accepts an optional level argument like logging.Handler."""
+        received: list[LogEntry] = []
+        handler = QtLogHandler(target=received.append, level=logging.WARNING)
+
+        test_logger = logging.getLogger("test_init_level_logger")
+        test_logger.setLevel(logging.DEBUG)
+        test_logger.addHandler(handler)
+
+        try:
+            test_logger.info("Ignored info")
+            test_logger.warning("Captured warning")
+            test_logger.error("Captured error")
+        finally:
+            test_logger.removeHandler(handler)
+
+        assert [e.level for e in received] == ["WARNING", "ERROR"]
+
+    def test_runtime_error_during_formatting_calls_handle_error(self, monkeypatch):
+        """RuntimeError raised during record formatting routes to handleError."""
+        handled: list[logging.LogRecord] = []
+
+        class _BrokenFormatter(logging.Formatter):
+            def format(self, record: logging.LogRecord) -> str:
+                raise RuntimeError("formatter exploded")
+
+        handler = QtLogHandler(target=lambda _entry: None)
+        handler.setFormatter(_BrokenFormatter())
+        monkeypatch.setattr(handler, "handleError", handled.append)
+
+        test_logger = logging.getLogger("test_broken_formatter_logger")
+        test_logger.setLevel(logging.INFO)
+        test_logger.addHandler(handler)
+
+        try:
+            test_logger.error("Boom")
+        finally:
+            test_logger.removeHandler(handler)
+
+        assert len(handled) == 1
+        assert handled[0].getMessage() == "Boom"
+
+    def test_set_formatter_customizes_message_and_optional_datefmt(self):
+        """setFormatter formats entry.message and honors datefmt for timestamp."""
+        received: list[LogEntry] = []
+        handler = QtLogHandler(target=received.append)
+        handler.setFormatter(logging.Formatter("[%(funcName)s] %(message)s"))
+
+        test_logger = logging.getLogger("test_formatter_logger")
+        test_logger.setLevel(logging.INFO)
+        test_logger.addHandler(handler)
+
+        try:
+            test_logger.info("Formatted message")
+            handler.setFormatter(logging.Formatter("%(message)s!", datefmt="%H:%M:%S"))
+            test_logger.warning("Custom datefmt")
+        finally:
+            test_logger.removeHandler(handler)
+
+        assert len(received) == 2
+        first, second = received
+        assert first.message == (
+            "[test_set_formatter_customizes_message_and_optional_datefmt] "
+            "Formatted message"
+        )
+        assert first.level == "INFO"
+        assert first.origin == "test_formatter_logger"
+        assert first.raw is None
+        # Default millisecond timestamp format preserved when datefmt is unset
+        assert len(first.timestamp) == 23
+
+        assert second.message == "Custom datefmt!"
+        assert second.level == "WARNING"
+        assert second.origin == "test_formatter_logger"
+        assert second.raw is None
+        # Custom datefmt applied to timestamp
+        datetime.datetime.strptime(second.timestamp, "%H:%M:%S")
+
 
 class TestQtLoguruSink:
     """Unit tests for the loguru QtLoguruSink bridge."""
@@ -193,11 +278,15 @@ class TestQtLoguruSink:
         assert entry.origin == __name__
 
     def test_sink_raises_value_error_on_malformed_message(self):
-        """Test that a malformed message without `.record` raises ValueError."""
+        """Test that a malformed message without a `.record` mapping raises."""
         received: list[LogEntry] = []
         sink = QtLoguruSink(target=received.append)
         with pytest.raises(ValueError, match="record"):
             sink("not a loguru message object")  # ty: ignore[invalid-argument-type]
+        with pytest.raises(ValueError, match="record"):
+            sink(SimpleNamespace(record=None))
+        with pytest.raises(ValueError, match="record"):
+            sink(SimpleNamespace(record="not a mapping"))
         assert received == []
 
     def test_sink_writes_emission_failure_to_stderr(self, capsys):

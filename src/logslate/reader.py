@@ -1,308 +1,20 @@
 """
-Asynchronous chunked log file reader and multi-format log line parser.
+Asynchronous chunked log file reader thread.
 
-This module implements two core components:
-
-- ``LogParser``: A multi-format regex, JSON/NDJSON, and fallback parser that
-  converts raw text lines from log files into structured ``LogEntry`` objects.
-- ``LogFileReaderThread``: A ``QThread`` worker that reads and parses log files
-  in background chunks without blocking the Qt event loop, while stitching
-  multi-line continuations (such as Python tracebacks) onto their parent entry.
+Provides ``LogFileReaderThread``, a ``QThread`` worker that streams log files
+through ``LogParser`` in background chunks without blocking the Qt event loop.
 """
 
 from __future__ import annotations
 
-import functools
-import json
-import re
 import threading
-from collections.abc import Collection, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .types import LogEntry, LogSeverity
-
-_TIMESTAMP_PATTERN = (
-    r"(?P<timestamp>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}"
-    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
-)
-
-_LEVEL_ALIASES: frozenset[str] = frozenset(
-    alias for alias in LogSeverity._ALIASES if isinstance(alias, str)
-)
-
-# Loguru / pipe-delimited format: "TS | LEVEL | [origin - ]message"
-_PATTERN_LOGURU_PIPE: re.Pattern[str] = re.compile(
-    rf"^{_TIMESTAMP_PATTERN}\s*\|\s*"
-    r"(?P<level>[A-Z][A-Z0-9_ ]{1,19}?)\s*\|\s*"
-    r"(?:(?P<origin>\S*[:.]\S*)\s+-(?:\s+|$))?(?P<message>.*)$",
-    re.IGNORECASE,
-)
-
-# Bracketed level without leading timestamp: "[ERROR] message"
-_PATTERN_LEVEL_ONLY: re.Pattern[str] = re.compile(
-    r"^\[(?P<level>[A-Z_]{3,15})\](?:\s+|$)(?P<message>.*)$",
-    re.IGNORECASE,
-)
-
-
-def _build_level_first_pattern(levels_alt: str) -> re.Pattern[str]:
-    """Compile the ``TS sep LEVEL sep MSG`` and ``TS sep [LEVEL] sep MSG`` regex."""
-    return re.compile(
-        rf"^{_TIMESTAMP_PATTERN}"
-        r"(?:\s*[-:|]\s*|\s+)"
-        rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
-        r"(?:\s*[-:|]\s*|\s+|$)"
-        r"(?P<message>.*)$",
-        re.IGNORECASE,
-    )
-
-
-def _build_origin_first_pattern(levels_alt: str) -> re.Pattern[str]:
-    """Compile the ``TS sep ORIGIN (-|:||) LEVEL sep MSG`` regex."""
-    return re.compile(
-        rf"^{_TIMESTAMP_PATTERN}"
-        r"(?:\s*[-:|]\s*|\s+)"
-        r"(?P<origin>[\w.-]+)"
-        r"\s*[-:|]\s*"
-        rf"(?P<level>\[[A-Z_]{{3,15}}\]|(?:{levels_alt}))"
-        r"(?:\s*[-:|]\s*|\s+|$)"
-        r"(?P<message>.*)$",
-        re.IGNORECASE,
-    )
-
-
-def _build_level_only_pattern(levels_alt: str) -> re.Pattern[str]:
-    return re.compile(
-        rf"^\[(?P<level>{levels_alt})\](?:\s+|$)(?P<message>.*)$", re.IGNORECASE
-    )
-
-
-@functools.lru_cache(maxsize=16)
-def _compile_builtin_patterns(
-    extra_levels: frozenset[str],
-) -> tuple[re.Pattern[str], ...]:
-    """
-    Compile and cache the ordered built-in regex tuple for ``extra_levels``.
-
-    Parameters
-    ----------
-    extra_levels : frozenset[str]
-        Normalized custom severity level names to recognize alongside the
-        built-in standard levels and aliases.
-
-    Returns
-    -------
-    tuple[re.Pattern[str], ...]
-        Compiled built-in regex patterns in evaluation priority order.
-    """
-    all_names = LogSeverity.STANDARD_LEVELS | _LEVEL_ALIASES | extra_levels
-    levels_alt = "|".join(
-        re.escape(name) for name in sorted(all_names, key=len, reverse=True)
-    )
-    return (
-        _PATTERN_LOGURU_PIPE,
-        _build_level_first_pattern(levels_alt),
-        _build_origin_first_pattern(levels_alt),
-        _build_level_only_pattern(levels_alt),
-    )
-
-
-class LogParser:
-    """
-    Instance-scoped multi-format parser converting raw lines into ``LogEntry``.
-
-    Lines are evaluated in priority order:
-
-    1. **JSON / NDJSON:** Standard flat JSON objects and Loguru serialized JSON
-       lines (``logger.add(..., serialize=True)``).
-    2. **Instance custom patterns:** Regular expressions supplied via
-       ``custom_patterns`` (evaluated in the order provided).
-    3. **Built-in structured patterns:**
-       - Loguru pipe format:
-         ``YYYY-MM-DD HH:MM:SS.mmm | LEVEL | module:func:line - Message``
-       - Level-first timestamped format (including ISO-8601 and bracketed levels):
-         ``YYYY-MM-DD HH:MM:SS - LEVEL - Message``,
-         ``YYYY-MM-DD HH:MM:SS [LEVEL] Message``,
-         ``YYYY-MM-DDTHH:MM:SS.mmmZ LEVEL Message``
-       - Origin-first timestamped format (standard Python logging / ``LogExporter``):
-         ``YYYY-MM-DD HH:MM:SS,mmm - origin - LEVEL - Message``
-       - Bracketed level without timestamp:
-         ``[LEVEL] Message``
-    4. **Unstructured fallback:** Any other non-blank line becomes an ``INFO``
-       entry with an empty timestamp, flagged as a continuation candidate when
-       streaming files.
-    """
-
-    def __init__(
-        self,
-        *,
-        extra_levels: Collection[str] | None = None,
-        custom_patterns: Sequence[str | re.Pattern[str]] = (),
-    ) -> None:
-        """
-        Initialize a parser instance with optional custom levels and regexes.
-
-        Parameters
-        ----------
-        extra_levels : Collection[str] | None, optional
-            Custom severity level names (e.g., ``{"AUDIT"}``) to recognize in
-            built-in timestamped patterns without brackets or pipe delimiters.
-        custom_patterns : Sequence[str | re.Pattern[str]], optional
-            Ordered sequence of custom regular expressions evaluated before
-            built-in patterns. Each pattern may define any subset of the named
-            groups ``(?P<timestamp>...)``, ``(?P<level>...)``,
-            ``(?P<origin>...)``, and ``(?P<message>...)``. String patterns are
-            compiled with ``re.IGNORECASE``.
-        """
-        self._extra_levels: frozenset[str] = (
-            frozenset(LogSeverity.normalize(lvl) for lvl in extra_levels)
-            if extra_levels
-            else frozenset()
-        )
-        self._custom_patterns: tuple[re.Pattern[str], ...] = tuple(
-            re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else pattern
-            for pattern in custom_patterns
-        )
-        self._patterns: tuple[re.Pattern[str], ...] = (
-            *self._custom_patterns,
-            *_compile_builtin_patterns(self._extra_levels),
-        )
-
-    def _parse_line_with_kind(self, line: str) -> tuple[LogEntry | None, bool]:
-        """
-        Parse a single log line and indicate whether it is a continuation line.
-
-        Parameters
-        ----------
-        line : str
-            Raw line read from a log file (may include trailing line endings).
-
-        Returns
-        -------
-        entry : LogEntry | None
-            Parsed ``LogEntry``, or ``None`` if the line is empty or whitespace.
-        is_continuation : bool
-            ``True`` only when the line did not match JSON, any custom pattern,
-            or any built-in structured pattern and fell back to unstructured text.
-        """
-        stripped = line.rstrip("\r\n")
-        if not stripped.strip():
-            return None, False
-
-        json_entry = self._parse_json_line(stripped)
-        if json_entry is not None:
-            return json_entry, False
-
-        for pattern in self._patterns:
-            match = pattern.match(stripped)
-            if match:
-                groups = match.groupdict()
-                ts = (groups.get("timestamp") or "").strip()
-                origin = (groups.get("origin") or "").strip()
-                raw_level = (groups.get("level") or "").strip().strip("[]")
-                level = LogSeverity.normalize(raw_level)
-                msg = groups.get("message") or ""
-                return (
-                    LogEntry(
-                        timestamp=ts,
-                        level=level,
-                        message=msg,
-                        raw=stripped,
-                        origin=origin,
-                    ),
-                    False,
-                )
-
-        # Fallback: unstructured line (e.g., traceback or multi-line continuation)
-        return (
-            LogEntry(
-                timestamp="",
-                level=LogSeverity.INFO,
-                message=stripped,
-                raw=stripped,
-            ),
-            True,
-        )
-
-    def parse_line(self, line: str) -> LogEntry | None:
-        """
-        Parse a single log line into a ``LogEntry``.
-
-        Parameters
-        ----------
-        line : str
-            Raw string line read from a log file.
-
-        Returns
-        -------
-        LogEntry | None
-            Parsed ``LogEntry`` instance, or ``None`` if the line is empty or
-            contains only whitespace.
-        """
-        entry, _ = self._parse_line_with_kind(line)
-        return entry
-
-    @staticmethod
-    def _parse_json_line(stripped: str) -> LogEntry | None:
-        """
-        Attempt to parse a JSON / NDJSON log line.
-
-        Supports both flat JSON log objects and Loguru's serialized format
-        (``logger.add("file.jsonl", serialize=True)``).
-
-        Parameters
-        ----------
-        stripped : str
-            Single log line with trailing newline characters removed.
-
-        Returns
-        -------
-        LogEntry | None
-            Parsed ``LogEntry`` if ``stripped`` is a valid JSON object, or
-            ``None`` otherwise.
-        """
-        candidate = stripped.strip()
-        if not (candidate.startswith("{") and candidate.endswith("}")):
-            return None
-        try:
-            data = json.loads(candidate)
-        except json.JSONDecodeError:
-            return None
-
-        # Support Loguru's `logger.add("file.jsonl", serialize=True)` structure
-        if "record" in data and isinstance(data["record"], dict):
-            rec = data["record"]
-            time_val = rec.get("time", {})
-            lvl_val = rec.get("level", {})
-            msg = str(rec.get("message") or "")
-
-            exc = rec.get("exception")
-            if isinstance(exc, dict) and exc.get("type"):
-                raw_text = str(data.get("text") or "")
-                msg = f"{msg} | {exc.get('type')}: {exc.get('value')}"
-                if "\n" in raw_text:
-                    traceback_str = raw_text.split("\n", 1)[1].rstrip()
-                    msg = f"{msg}\n{traceback_str}"
-
-            return LogEntry(
-                timestamp=str(
-                    time_val.get("repr", "") if isinstance(time_val, dict) else time_val
-                ),
-                level=LogSeverity.normalize(
-                    lvl_val.get("name", "INFO")
-                    if isinstance(lvl_val, dict)
-                    else lvl_val
-                ),
-                origin=str(rec.get("name") or ""),
-                message=msg,
-                raw=data,
-            )
-
-        # Standard flat JSON log dictionary -> reuse LogEntry.from_object(dict)
-        entry = LogEntry.from_object(data)
-        return entry
+from .parser import LogParser
+from .types import LogEntry
 
 
 class LogFileReaderThread(QThread):
@@ -398,47 +110,30 @@ class LogFileReaderThread(QThread):
         lines_read = 0
         total_entries = 0
         chunk: list[LogEntry] = []
-        current_entry: LogEntry | None = None
-        current_is_structured = False
 
         try:
             with self._file_path.open(
                 "r", encoding="utf-8", errors="replace"
             ) as file_handle:
-                for line in file_handle:
+
+                def _iter_lines() -> Iterator[str]:
+                    nonlocal lines_read, total_bytes_read
+                    for line in file_handle:
+                        if self._should_stop():
+                            break
+                        lines_read += 1
+                        total_bytes_read += len(line.encode("utf-8", errors="replace"))
+                        yield line
+
+                for entry in self._parser.parse_lines(_iter_lines()):
                     if self._should_stop():
                         break
-
-                    lines_read += 1
-                    total_bytes_read += len(line.encode("utf-8", errors="replace"))
-
-                    entry, is_continuation = self._parser._parse_line_with_kind(line)
-                    if entry is None:
-                        continue
-
-                    # Stitch unstructured continuations onto a structured parent entry
-                    if (
-                        is_continuation
-                        and current_entry is not None
-                        and current_is_structured
-                    ):
-                        current_entry.message += "\n" + entry.message
-                    else:
-                        if current_entry is not None:
-                            chunk.append(current_entry)
-                            total_entries += 1
-                            if len(chunk) >= self._chunk_size:
-                                self.chunk_ready.emit(list(chunk))
-                                self.progress_updated.emit(lines_read, total_bytes_read)
-                                chunk.clear()
-
-                        current_entry = entry
-                        current_is_structured = not is_continuation
-
-                # Append any remaining final entry
-                if current_entry is not None and not self._should_stop():
-                    chunk.append(current_entry)
+                    chunk.append(entry)
                     total_entries += 1
+                    if len(chunk) >= self._chunk_size:
+                        self.chunk_ready.emit(list(chunk))
+                        self.progress_updated.emit(lines_read, total_bytes_read)
+                        chunk.clear()
 
                 # Emit final chunk if non-empty
                 if chunk and not self._should_stop():

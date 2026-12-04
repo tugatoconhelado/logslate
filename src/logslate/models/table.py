@@ -11,11 +11,12 @@ from PySide6.QtCore import (
     QObject,
     QPersistentModelIndex,
     Qt,
+    Slot,
 )
 from PySide6.QtGui import QColor, QFont
 
-from ..theme import ColorInput, _ColorResolver
-from ..types import LogEntry, LogInput
+from ..theme import ColorResolver
+from ..types import LOG_COLUMNS, LogEntry, LogInput
 
 _INVALID_INDEX = QModelIndex()
 
@@ -35,14 +36,14 @@ class LogTableModel(QAbstractTableModel):
     MAX_DEFAULT_LINES = 1
     DEFAULT_MAX_ENTRIES = 10_000
 
-    HEADERS: ClassVar[list[str]] = ["Timestamp", "Level", "Origin", "Message"]
+    HEADERS: ClassVar[list[str]] = [header for header, _ in LOG_COLUMNS]
 
     def __init__(
         self,
         parent: QObject | None = None,
         max_entries: int = DEFAULT_MAX_ENTRIES,
         *,
-        color_resolver: _ColorResolver | None = None,
+        color_resolver: ColorResolver | None = None,
     ) -> None:
         """
         Initialize the virtual log table model.
@@ -53,7 +54,7 @@ class LogTableModel(QAbstractTableModel):
             Parent ``QObject``, by default ``None``.
         max_entries : int, default=10_000
             Maximum ring-buffer capacity (clamped to a minimum of ``10``).
-        color_resolver : _ColorResolver | None, optional
+        color_resolver : ColorResolver | None, optional
             Optional shared color resolver. When ``None``, creates an isolated
             resolver for standalone model usage.
         """
@@ -62,9 +63,10 @@ class LogTableModel(QAbstractTableModel):
         self._max_entries: int = max(10, max_entries)
         self._entries: list[LogEntry] = []
         self._expanded_rows: dict[int, int] = {}  # source_row, id(entry)
-        self._colors: _ColorResolver = (
-            color_resolver if color_resolver is not None else _ColorResolver()
+        self._colors: ColorResolver = (
+            color_resolver if color_resolver is not None else ColorResolver(self)
         )
+        self._colors.changed.connect(self._refresh_colors)
 
         self._bold_font = QFont()
         self._bold_font.setBold(True)
@@ -74,12 +76,8 @@ class LogTableModel(QAbstractTableModel):
         """Return the ring-buffer capacity of the table model."""
         return self._max_entries
 
-    @property
-    def custom_level_names(self) -> frozenset[str]:
-        """Return custom (non-standard) level names defined in color overrides."""
-        return self._colors.custom_level_names
-
-    def refresh_colors(self) -> None:
+    @Slot()
+    def _refresh_colors(self) -> None:
         """Emit ``dataChanged`` for ``ForegroundRole`` across all rows."""
         if self._entries:
             top_left = self.index(0, 0)
@@ -87,36 +85,6 @@ class LogTableModel(QAbstractTableModel):
             self.dataChanged.emit(
                 top_left, bottom_right, [Qt.ItemDataRole.ForegroundRole]
             )
-
-    def set_dark_mode(self, dark: bool) -> None:
-        """
-        Switch the fallback built-in severity palette between dark and light.
-
-        Parameters
-        ----------
-        dark : bool
-            ``True`` to use ``LogColors.dark()``, ``False`` for ``LogColors.light()``.
-        """
-        if self._colors.set_dark_mode(dark):
-            self.refresh_colors()
-
-    def set_colors(self, colors: ColorInput) -> None:
-        """
-        Apply per-model severity color overrides and repaint existing rows.
-
-        Parameters
-        ----------
-        colors : LogColors | Mapping[str, str | QColor]
-            Palette dataclass or mapping of severity names to colors. Levels
-            omitted from ``colors`` continue using the active built-in palette.
-        """
-        self._colors.set_colors(colors)
-        self.refresh_colors()
-
-    def reset_colors(self) -> None:
-        """Clear all color overrides and revert to the active built-in palette."""
-        if self._colors.reset_colors():
-            self.refresh_colors()
 
     # =========================================================================
     # QAbstractTableModel overrides

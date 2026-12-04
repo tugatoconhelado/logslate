@@ -7,8 +7,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from .models import LogTableModel
-from .types import LogEntry
+from .types import LOG_COLUMNS, LogEntry
 
 
 class LogExporter:
@@ -101,13 +100,6 @@ class LogExporter:
     def _write_csv(entries: Sequence[LogEntry], path_obj: Path) -> None:
         with path_obj.open("w", encoding="utf-8", newline="") as fh:
             writer = csv.writer(fh)
-            writer.writerow(LogTableModel.HEADERS)
+            writer.writerow([header for header, _ in LOG_COLUMNS])
             for entry in entries:
-                writer.writerow(
-                    [
-                        entry.timestamp,
-                        entry.level,
-                        entry.origin,
-                        entry.message,
-                    ]
-                )
+                writer.writerow([getattr(entry, field) for _, field in LOG_COLUMNS])

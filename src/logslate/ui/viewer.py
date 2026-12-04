@@ -44,8 +44,8 @@ from PySide6.QtWidgets import (
 
 from ..exporter import LogExporter
 from ..models import LogFilterModel, LogMetricsModel, LogTableModel
-from ..reader import LogParser
-from ..theme import ColorInput, _ColorResolver
+from ..parser import LogParser
+from ..theme import ColorInput, ColorResolver
 from ..types import LogEntry, LogInput
 from .file_loader import _FileLoadController
 from .row_heights import _RowHeightSynchronizer
@@ -128,7 +128,7 @@ class LogViewerWidget(QWidget):
         self._flush_timer.setInterval(16)  # Around 60 fps ui coalescing
         self._flush_timer.timeout.connect(self.flush_pending_logs)
 
-        self._color_resolver = _ColorResolver()
+        self._color_resolver = ColorResolver(self)
         self.table_model = LogTableModel(
             self, max_entries=max_entries, color_resolver=self._color_resolver
         )
@@ -349,10 +349,7 @@ class LogViewerWidget(QWidget):
 
     def _sync_theme_palette(self) -> None:
         """Synchronize fallback built-in severity colors with light/dark mode."""
-        is_dark = self._is_dark_palette()
-        if self._color_resolver.set_dark_mode(is_dark):
-            self.table_model.refresh_colors()
-            self.metrics_model.refresh_colors()
+        self._color_resolver.set_dark_mode(self._is_dark_palette())
 
     @Slot(object)
     def set_colors(self, colors: ColorInput) -> None:
@@ -370,17 +367,12 @@ class LogViewerWidget(QWidget):
             Severity color overrides to apply to this viewer.
         """
         self._color_resolver.set_colors(colors)
-        self.table_model.refresh_colors()
-        self.metrics_model.refresh_colors()
 
     @Slot()
     def reset_colors(self) -> None:
         """Clear custom color overrides and restore automatic light/dark colors."""
-        overrides_cleared = self._color_resolver.reset_colors()
-        theme_changed = self._color_resolver.set_dark_mode(self._is_dark_palette())
-        if overrides_cleared or theme_changed:
-            self.table_model.refresh_colors()
-            self.metrics_model.refresh_colors()
+        self._color_resolver.reset_colors()
+        self._color_resolver.set_dark_mode(self._is_dark_palette())
 
     def changeEvent(self, event: QEvent) -> None:
         """Update built-in light/dark severity colors on palette changes."""

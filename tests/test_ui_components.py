@@ -9,7 +9,7 @@ from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtWidgets import QHeaderView, QTableView
 
 from logslate.models import LogFilterModel, LogTableModel
-from logslate.reader import LogParser
+from logslate.parser import LogParser
 from logslate.types import LogEntry
 from logslate.ui import LogToolbar
 from logslate.ui import file_loader as file_loader_mod

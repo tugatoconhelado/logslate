@@ -9,11 +9,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, TypeAlias
 
+LOG_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("Timestamp", "timestamp"),
+    ("Level", "level"),
+    ("Origin", "origin"),
+    ("Message", "message"),
+)
+
 
 class LogSeverity:
     """Severity level constants and alias normalization."""
 
-    TOTAL = "TOTAL"
     TRACE = "TRACE"
     DEBUG = "DEBUG"
     INFO = "INFO"
@@ -101,7 +107,7 @@ class LoguruMessage(Protocol):
         ...
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class LogEntry:
     """
     Standardized representation of a log record.
@@ -129,7 +135,7 @@ class LogEntry:
 
     def __post_init__(self) -> None:
         """Normalize `self.level`."""
-        self.level = LogSeverity.normalize(self.level)
+        object.__setattr__(self, "level", LogSeverity.normalize(self.level))
 
     @staticmethod
     def _first_present(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> object:
@@ -185,7 +191,7 @@ class LogEntry:
             # Loguru Message object is a str with a record mapping attribute
             # see https://loguru.readthedocs.io/en/stable/api/logger.html
             ts = rec["time"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            level = LogSeverity.normalize(rec["level"].name)
+            level = rec["level"].name
             origin = str(rec.get("name") or "")
             msg = str(rec.get("message") or "")
 
@@ -202,7 +208,7 @@ class LogEntry:
             # Format timestamp from LogRecord created timestamp if possible
             dt = datetime.datetime.fromtimestamp(obj.created)
             ts = dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            level = LogSeverity.normalize(obj.levelname)
+            level = obj.levelname
             origin = obj.name
             msg = obj.getMessage()
 

@@ -2,14 +2,16 @@
 Unit tests for the logslate.models module.
 """
 
+import dataclasses
 import logging
 import sys
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 from logslate.models import LogMetricsModel, LogTableModel
-from logslate.theme import LogColors, _ColorResolver
+from logslate.theme import ColorResolver, LogColors
 from logslate.types import LogEntry, LogSeverity
 
 
@@ -109,6 +111,18 @@ class TestLogEntry:
         entry = LogEntry.from_object(record)
         assert "Checkpoint reached" in entry.message
         assert "Stack (most recent call last):" in entry.message
+
+    def test_log_entry_is_frozen(self):
+        """LogEntry instances are immutable once constructed."""
+        entry = LogEntry(
+            timestamp="2026-08-01 19:21:26.123",
+            level="warn",
+            message="Immutable entry",
+        )
+        assert entry.level == "WARNING"
+        for field_name in ("message", "level"):
+            with pytest.raises(dataclasses.FrozenInstanceError):
+                setattr(entry, field_name, "mutated")
 
 
 class TestLogTableModel:
@@ -700,7 +714,9 @@ class TestLogColors:
         assert dark_map["WARNING"] != light_map["WARNING"]
         assert dark_custom != light_custom
 
-    def test_table_model_dark_light_and_partial_overrides(self, table_model):
+    def test_table_model_dark_light_and_partial_overrides(self):
+        resolver = ColorResolver()
+        table_model = LogTableModel(color_resolver=resolver)
         table_model.add_entry(
             LogEntry(timestamp="10:00:00", level="INFO", message="Info msg")
         )
@@ -711,22 +727,22 @@ class TestLogColors:
         audit_idx = table_model.index(1, LogTableModel.COL_MSG)
 
         dark_info = table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole)
-        table_model.set_dark_mode(False)
+        resolver.set_dark_mode(False)
         light_info = table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole)
         assert light_info != dark_info
 
         # Partial LogColors override affects only specified levels and extra
-        table_model.set_colors(
+        resolver.set_colors(
             LogColors(error="#112233", custom="#445566", extra={"audit": "#778899"})
         )
         assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == light_info
         assert table_model.data(audit_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
             "#778899"
         )
-        assert table_model.custom_level_names == frozenset({"AUDIT"})
+        assert resolver.custom_level_names == frozenset({"AUDIT"})
 
         # Mapping input also works (including CUSTOM fallback)
-        table_model.set_colors({"info": "#abcdef", "custom": "#123456"})
+        resolver.set_colors({"info": "#abcdef", "custom": "#123456"})
         assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == QColor(
             "#abcdef"
         )
@@ -735,17 +751,19 @@ class TestLogColors:
         )
 
         # Reset restores active built-in light palette
-        table_model.reset_colors()
+        resolver.reset_colors()
         assert table_model.data(info_idx, Qt.ItemDataRole.ForegroundRole) == light_info
-        assert table_model.custom_level_names == frozenset()
+        assert resolver.custom_level_names == frozenset()
 
-    def test_metrics_model_set_colors_does_not_emit_checked_signal(self, metrics_model):
+    def test_metrics_model_set_colors_does_not_emit_checked_signal(self):
+        resolver = ColorResolver()
+        metrics_model = LogMetricsModel(color_resolver=resolver)
         emissions: list[set[str] | None] = []
         metrics_model.checked_levels_changed.connect(emissions.append)
 
-        metrics_model.set_colors(LogColors(info="#224466", extra={"AUDIT": "#778899"}))
-        metrics_model.set_dark_mode(False)
-        metrics_model.reset_colors()
+        resolver.set_colors(LogColors(info="#224466", extra={"AUDIT": "#778899"}))
+        resolver.set_dark_mode(False)
+        resolver.reset_colors()
 
         assert emissions == []
         info_item, count_item = _find_child_pair(metrics_model, 0, "INFO")
@@ -754,9 +772,16 @@ class TestLogColors:
         assert count_item.data(Qt.ItemDataRole.ForegroundRole) == light_map["INFO"]
 
     def test_color_resolver_cache_and_invalidation(self):
-        """_ColorResolver caches lookups and invalidates on theme/color mutations."""
-        resolver = _ColorResolver()
-        assert resolver.dark_mode is True
+        """ColorResolver caches lookups, invalidates on mutation, and emits changed."""
+        resolver = ColorResolver()
+        changed_count = 0
+
+        def _on_changed() -> None:
+            nonlocal changed_count
+            changed_count += 1
+
+        resolver.changed.connect(_on_changed)
+
         assert resolver.custom_level_names == frozenset()
 
         # First lookup populates cache; repeated lookup hits cached QColor
@@ -764,33 +789,38 @@ class TestLogColors:
         assert "INFO" in resolver._cache
         assert resolver.resolve("INFO") is dark_info
 
-        # Same dark_mode is a no-op (returns False and keeps cache)
-        assert resolver.set_dark_mode(True) is False
+        # Same dark_mode is a no-op (keeps cache, no signal)
+        resolver.set_dark_mode(True)
         assert "INFO" in resolver._cache
+        assert changed_count == 0
 
-        # Switching to light mode invalidates cache and returns updated QColor
-        assert resolver.set_dark_mode(False) is True
+        # Switching to light mode invalidates cache, emits changed, updates QColor
+        resolver.set_dark_mode(False)
         assert resolver._cache == {}
+        assert changed_count == 1
         light_info = resolver.resolve("INFO")
         assert light_info != dark_info
 
-        # set_colors clears cache and exposes custom_level_names
+        # set_colors clears cache, emits changed, and exposes custom_level_names
         resolver.set_colors(LogColors(info="#112233", extra={"AUDIT": "#778899"}))
         assert resolver._cache == {}
+        assert changed_count == 2
         assert resolver.custom_level_names == frozenset({"AUDIT"})
         assert resolver.resolve("INFO") == QColor("#112233")
         assert resolver.resolve("AUDIT") == QColor("#778899")
 
-        # reset_colors clears overrides & cache; second reset is a no-op
-        assert resolver.reset_colors() is True
+        # reset_colors clears overrides & cache and emits; second reset is a no-op
+        resolver.reset_colors()
         assert resolver._cache == {}
+        assert changed_count == 3
         assert resolver.custom_level_names == frozenset()
         assert resolver.resolve("INFO") == light_info
-        assert resolver.reset_colors() is False
+        resolver.reset_colors()
+        assert changed_count == 3
 
-    def test_shared_color_resolver_repaints_both_models(self):
-        """Mutating a shared _ColorResolver and refreshing repaints both models."""
-        resolver = _ColorResolver()
+    def test_shared_color_resolver_repaints_both_models_automatically(self):
+        """Mutating a shared ColorResolver repaints both models automatically."""
+        resolver = ColorResolver()
         table = LogTableModel(color_resolver=resolver)
         metrics = LogMetricsModel(color_resolver=resolver)
 
@@ -800,10 +830,8 @@ class TestLogColors:
             lambda _tl, _br, roles: data_changed_calls.append(list(roles))
         )
 
-        # Mutate shared resolver once and refresh both models
+        # Mutate shared resolver directly -> both models repaint automatically
         resolver.set_colors(LogColors(info="#336699"))
-        table.refresh_colors()
-        metrics.refresh_colors()
 
         assert len(data_changed_calls) == 1
         assert Qt.ItemDataRole.ForegroundRole in data_changed_calls[0]
@@ -814,3 +842,7 @@ class TestLogColors:
         info_item, count_item = _find_child_pair(metrics, 0, "INFO")
         assert info_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")
         assert count_item.data(Qt.ItemDataRole.ForegroundRole) == QColor("#336699")
+
+        # Switching dark mode on the resolver repaints both models again
+        resolver.set_dark_mode(False)
+        assert len(data_changed_calls) == 2
