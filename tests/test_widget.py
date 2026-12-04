@@ -1,5 +1,7 @@
+import dataclasses
 import warnings
 
+import pytest
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
@@ -10,7 +12,13 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
-from logslate import LogColors, LogEntry, LogParser, LogViewerWidget
+from logslate import (
+    LogColors,
+    LogEntry,
+    LogParser,
+    LogViewerConfig,
+    LogViewerWidget,
+)
 
 
 class TestLogViewerWidget:
@@ -26,7 +34,7 @@ class TestLogViewerWidget:
 
         assert viewer.table_model.rowCount() == 0
         assert viewer.filter_model.rowCount() == 0
-        assert viewer.toolbar.autoscroll_check.isChecked() is True
+        assert viewer.toolbar._autoscroll_check.isChecked() is True
         assert viewer._auto_scroll is True
         assert viewer.get_metrics_summary()["TOTAL"] == 0
 
@@ -47,21 +55,21 @@ class TestLogViewerWidget:
         assert summary["ERROR"] == 1
         assert summary["DEBUG"] == 1
         assert summary["CRITICAL"] == 0
-        assert viewer.status_lbl.text() == "Showing all 5 logs"
+        assert viewer._status_lbl.text() == "Showing all 5 logs"
 
     def test_text_filter_input_updates_table_and_status(self, viewer, sample_entries):
         """Test typing in filter_edit filters rows and updates status label."""
         for entry in sample_entries:
             viewer.handle_log(entry)
         viewer.flush_pending_logs()
-        viewer.toolbar.filter_edit.setText("redis")
+        viewer.toolbar._filter_edit.setText("redis")
         viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 1
-        assert viewer.status_lbl.text() == "Showing 1 of 5 logs"
-        viewer.toolbar.filter_edit.clear()
+        assert viewer._status_lbl.text() == "Showing 1 of 5 logs"
+        viewer.toolbar._filter_edit.clear()
         viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 5
-        assert viewer.status_lbl.text() == "Showing all 5 logs"
+        assert viewer._status_lbl.text() == "Showing all 5 logs"
 
     def test_sidebar_checkbox_filters_by_level(self, viewer, sample_entries):
         """Unchecking levels in the sidebar filters the table and updates labels."""
@@ -72,14 +80,14 @@ class TestLogViewerWidget:
         # Uncheck INFO (2 entries in sample_entries are INFO)
         assert viewer.set_level_checked("INFO", False) is True
         assert viewer.filter_model.rowCount() == 3
-        assert viewer.status_lbl.text() == "Showing 3 of 5 logs"
-        assert "INFO" not in viewer.filter_status_lbl.text()
+        assert viewer._status_lbl.text() == "Showing 3 of 5 logs"
+        assert "INFO" not in viewer._filter_status_lbl.text()
 
         # Re-check TOTAL to restore all levels
         assert viewer.set_level_checked("TOTAL", True) is True
         assert viewer.filter_model.rowCount() == 5
-        assert viewer.filter_status_lbl.text() == "Level Filter: All"
-        assert viewer.status_lbl.text() == "Showing all 5 logs"
+        assert viewer._filter_status_lbl.text() == "Level Filter: All"
+        assert viewer._status_lbl.text() == "Showing all 5 logs"
 
     def test_clear_button_resets_table_and_metrics(self, viewer, sample_entries, qtbot):
         """Test clicking the Clear button clears table rows and resets counters."""
@@ -90,21 +98,21 @@ class TestLogViewerWidget:
 
         assert viewer.table_model.rowCount() == 5
 
-        qtbot.mouseClick(viewer.toolbar.clear_btn, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(viewer.toolbar._clear_btn, Qt.MouseButton.LeftButton)
 
         assert viewer.table_model.rowCount() == 0
         assert viewer.filter_model.rowCount() == 0
         assert viewer.get_metrics_summary()["TOTAL"] == 0
-        assert viewer.status_lbl.text() == "No logs loaded"
+        assert viewer._status_lbl.text() == "No logs loaded"
 
     def test_autoscroll_checkbox_toggle(self, viewer):
         """Test toggling the auto-scroll checkbox updates internal state."""
         assert viewer._auto_scroll is True
 
-        viewer.toolbar.autoscroll_check.setChecked(False)
+        viewer.toolbar._autoscroll_check.setChecked(False)
         assert viewer._auto_scroll is False
 
-        viewer.toolbar.autoscroll_check.setChecked(True)
+        viewer.toolbar._autoscroll_check.setChecked(True)
         assert viewer._auto_scroll is True
 
     def test_copy_selected_messages_and_rows(self, viewer, sample_entries):
@@ -154,7 +162,7 @@ class TestLogViewerWidget:
 
     def test_max_entries_keeps_table_and_sidebar_metrics_synced(self, qtbot):
         """Test that when max_entries evicts old logs, sidebar TOTAL stays synced."""
-        widget = LogViewerWidget(max_entries=10)
+        widget = LogViewerWidget(config=LogViewerConfig(max_entries=10))
         qtbot.addWidget(widget)
         for i in range(15):
             widget.handle_log(
@@ -180,28 +188,30 @@ class TestLogViewerWidget:
         # Simulate user scrolling up away from the bottom
         scrollbar.setValue(0)
         assert viewer._auto_scroll is False
-        assert viewer.toolbar.autoscroll_check.isChecked() is False
+        assert viewer.toolbar._autoscroll_check.isChecked() is False
         # Simulate user scrolling back to the bottom
         scrollbar.setValue(scrollbar.maximum())
         assert viewer._auto_scroll is True
-        assert viewer.toolbar.autoscroll_check.isChecked() is True
+        assert viewer.toolbar._autoscroll_check.isChecked() is True
 
     def test_embedded_mode_visibility_controls(self, qtbot):
         """Test constructor flags and setter methods for embedded UI controls."""
         widget = LogViewerWidget(
-            show_open_button=False,
-            show_clear_button=False,
-            show_sidebar=False,
-            show_toolbar=False,
-            show_statusbar=False,
+            config=LogViewerConfig(
+                show_open_button=False,
+                show_clear_button=False,
+                show_sidebar=False,
+                show_toolbar=False,
+                show_statusbar=False,
+            )
         )
         qtbot.addWidget(widget)
 
-        assert widget.toolbar.open_btn.isHidden() is True
-        assert widget.toolbar.clear_btn.isHidden() is True
+        assert widget.toolbar._open_btn.isHidden() is True
+        assert widget.toolbar._clear_btn.isHidden() is True
         assert widget.level_tree.isHidden() is True
         assert widget.toolbar.isHidden() is True
-        assert widget.status_widget.isHidden() is True
+        assert widget._status_widget.isHidden() is True
 
         # Re-enable via public setter methods
         widget.set_toolbar_visible(True)
@@ -210,10 +220,10 @@ class TestLogViewerWidget:
         widget.set_sidebar_visible(True)
         widget.set_statusbar_visible(True)
         assert widget.toolbar.isHidden() is False
-        assert widget.toolbar.open_btn.isHidden() is False
-        assert widget.toolbar.clear_btn.isHidden() is False
+        assert widget.toolbar._open_btn.isHidden() is False
+        assert widget.toolbar._clear_btn.isHidden() is False
         assert widget.level_tree.isHidden() is False
-        assert widget.status_widget.isHidden() is False
+        assert widget._status_widget.isHidden() is False
 
     def test_export_selected_rows_from_widget(
         self, viewer, sample_entries, tmp_path, monkeypatch
@@ -237,7 +247,7 @@ class TestLogViewerWidget:
         assert out_file.exists()
         lines = out_file.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
-        assert viewer.status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
+        assert viewer._status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
 
     def test_alert_logged_signal_emits_on_error_and_critical(
         self, viewer, sample_entries
@@ -297,14 +307,14 @@ class TestLogViewerWidget:
     ):
         """Ctrl+O uses WidgetWithChildrenShortcut and ignores hidden open_btn."""
         called: list[bool] = []
-        widget = LogViewerWidget(show_open_button=False)
+        widget = LogViewerWidget(config=LogViewerConfig.embedded())
         qtbot.addWidget(widget)
         monkeypatch.setattr(
             widget, "_on_open_file_clicked", lambda: called.append(True)
         )
 
         assert (
-            widget.open_file_shortcut.context()
+            widget._open_file_shortcut.context()
             == Qt.ShortcutContext.WidgetWithChildrenShortcut
         )
         widget._on_open_shortcut_activated()
@@ -375,7 +385,7 @@ class TestLogViewerWidget:
         assert started == []
         assert len(errors) == 1
         assert "not a regular file" in errors[0].lower()
-        assert viewer.status_lbl.text() == errors[0]
+        assert viewer._status_lbl.text() == errors[0]
         assert modal_calls == []
 
     def test_invalid_path_during_active_load_is_non_modal_and_preserves_load(
@@ -405,16 +415,16 @@ class TestLogViewerWidget:
 
         with qtbot.waitSignal(viewer.file_load_completed, timeout=5000):
             viewer.load_log_file(big_file)
-            assert viewer.toolbar.open_btn.isEnabled() is False
+            assert viewer.toolbar._open_btn.isEnabled() is False
 
             # Trigger sync validation failure while the active load is running
             viewer.load_log_file(tmp_path / "missing.log")
             assert modal_calls == []
-            assert viewer.toolbar.open_btn.isEnabled() is False
+            assert viewer.toolbar._open_btn.isEnabled() is False
             assert len(errors) == 1
             assert "not found" in errors[0].lower()
 
-        assert viewer.toolbar.open_btn.isEnabled() is True
+        assert viewer.toolbar._open_btn.isEnabled() is True
         assert viewer.table_model.rowCount() == 2000
 
     def test_load_log_file_and_shutdown_cleans_up_thread(self, viewer, tmp_path, qtbot):
@@ -431,7 +441,7 @@ class TestLogViewerWidget:
 
         assert blocker.args == [2]
         assert viewer.table_model.rowCount() == 2
-        assert viewer.toolbar.open_btn.isEnabled() is True
+        assert viewer.toolbar._open_btn.isEnabled() is True
 
         # Calling shutdown multiple times (e.g., on close + aboutToQuit) is safe
         viewer.shutdown()
@@ -439,7 +449,7 @@ class TestLogViewerWidget:
 
     def test_initial_status_label_matches_empty_state(self, viewer):
         """Initial empty status label matches post-clear 'No logs loaded' text."""
-        assert viewer.status_lbl.text() == "No logs loaded"
+        assert viewer._status_lbl.text() == "No logs loaded"
 
     def test_expanded_row_height_resyncs_across_filtering_and_clear(self, viewer):
         """Expanded row height follows its entry across filter changes and clears."""
@@ -488,7 +498,7 @@ class TestLogViewerWidget:
 
     def test_expanded_row_height_resyncs_on_eviction(self, qtbot):
         """Ring-buffer eviction shifts tall row height to the entry's new row."""
-        widget = LogViewerWidget(max_entries=10)
+        widget = LogViewerWidget(config=LogViewerConfig(max_entries=10))
         qtbot.addWidget(widget)
         widget.resize(800, 400)
 
@@ -517,9 +527,11 @@ class TestLogViewerWidget:
         assert widget.log_table.rowHeight(5) == default_h
 
     def test_init_colors_and_custom_level_file_parsing(self, qtbot, tmp_path):
-        """LogViewerWidget(colors=...) styles custom levels and parses them in files."""
+        """LogViewerConfig(colors=...) styles custom levels and parses them in files."""
         widget = LogViewerWidget(
-            colors=LogColors(info="#123456", extra={"AUDIT": "#7c3aed"})
+            config=LogViewerConfig(
+                colors=LogColors(info="#123456", extra={"AUDIT": "#7c3aed"})
+            )
         )
         qtbot.addWidget(widget)
 
@@ -626,7 +638,7 @@ class TestLogViewerWidget:
 
     def test_large_batch_eviction_leaves_no_ghost_zero_count_rows(self, qtbot):
         """Flushing more than max_entries at once does not create ghost 0-count rows."""
-        widget = LogViewerWidget(max_entries=10)
+        widget = LogViewerWidget(config=LogViewerConfig(max_entries=10))
         qtbot.addWidget(widget)
 
         # First 5 entries have custom level GHOST and origin ghost_mod; last 10 are INFO
@@ -660,7 +672,7 @@ class TestLogViewerWidget:
 
     def test_large_batch_overflow_preserves_origin_filter(self, qtbot):
         """Overflowing max_entries in one batch preserves active origin checkboxes."""
-        widget = LogViewerWidget(max_entries=10)
+        widget = LogViewerWidget(config=LogViewerConfig(max_entries=10))
         qtbot.addWidget(widget)
 
         widget.handle_log(
@@ -736,7 +748,7 @@ class TestLogViewerWidget:
         assert viewer.set_origin_checked("redis_client", False) is True
         viewer.filter_text("memory")
 
-        status_text = viewer.filter_status_lbl.text()
+        status_text = viewer._filter_status_lbl.text()
         assert "Origins:" in status_text
         assert "Text: 'memory'" in status_text
 
@@ -822,7 +834,7 @@ class TestLogViewerWidget:
         qtbot.waitUntil(lambda: scrollbar.maximum() == 0, timeout=1000)
         viewer._check_smart_auto_scroll(0)
         assert viewer._auto_scroll is False
-        assert viewer.toolbar.autoscroll_check.isChecked() is False
+        assert viewer.toolbar._autoscroll_check.isChecked() is False
 
     def test_export_selected_rows_skips_dialog_when_no_valid_entries(
         self, viewer, sample_entries, monkeypatch
@@ -846,3 +858,124 @@ class TestLogViewerWidget:
 
         viewer._export_selected_rows()
         assert dialog_calls == []
+
+
+class TestLogViewerConfig:
+    """Unit tests for LogViewerConfig, presets, and LogViewerWidget config API."""
+
+    def test_defaults_and_frozen(self):
+        """LogViewerConfig is frozen with expected defaults."""
+        cfg = LogViewerConfig()
+        assert cfg.max_entries == 10_000
+        assert cfg.show_open_button is True
+        assert cfg.show_clear_button is True
+        assert cfg.show_sidebar is True
+        assert cfg.show_toolbar is True
+        assert cfg.show_statusbar is True
+        assert cfg.colors is None
+
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            for field in ("max_entries",):
+                setattr(cfg, field, 50)
+
+    @pytest.mark.parametrize("bad_value", [9, 0, -10])
+    def test_rejects_max_entries_below_ten(self, bad_value: int):
+        """max_entries < 10 raises ValueError eagerly."""
+        with pytest.raises(ValueError, match="max_entries"):
+            LogViewerConfig(max_entries=bad_value)
+
+    def test_presets_and_overrides(self):
+        """embedded() and minimal() presets apply flags and accept overrides."""
+        emb = LogViewerConfig.embedded(max_entries=500, colors=LogColors.dark())
+        assert emb.show_open_button is False
+        assert emb.show_clear_button is True
+        assert emb.show_sidebar is True
+        assert emb.show_toolbar is True
+        assert emb.show_statusbar is True
+        assert emb.max_entries == 500
+        assert emb.colors == LogColors.dark()
+
+        mini = LogViewerConfig.minimal(max_entries=50, colors=LogColors.light())
+        assert mini.show_sidebar is False
+        assert mini.show_toolbar is False
+        assert mini.show_statusbar is False
+        assert mini.max_entries == 50
+        assert mini.colors == LogColors.light()
+
+    def test_widget_accepts_keyword_only_config_and_rejects_legacy_kwargs(self, qtbot):
+        """LogViewerWidget takes (parent=None, *, config=None) only."""
+        widget = LogViewerWidget(config=LogViewerConfig.minimal(max_entries=25))
+        qtbot.addWidget(widget)
+        assert widget.table_model.max_entries == 25
+        assert widget.level_tree.isHidden() is True
+        assert widget.toolbar.isHidden() is True
+        assert widget._status_widget.isHidden() is True
+
+        # Positional config is rejected
+        with pytest.raises(TypeError):
+            LogViewerWidget(None, LogViewerConfig())  # ty: ignore[too-many-positional-arguments]
+
+        # Old direct keyword arguments are rejected
+        with pytest.raises(TypeError):
+            LogViewerWidget(max_entries=25)  # ty: ignore[unknown-argument]
+
+    def test_internal_ui_attributes_are_private(self, viewer):
+        """Internal layout, shortcut, setup, and toolbar child attrs are private."""
+        for attr in (
+            "init_ui",
+            "setup_connections",
+            "setup_shortcuts",
+            "main_layout",
+            "splitter",
+            "status_widget",
+            "status_layout",
+            "status_lbl",
+            "filter_status_lbl",
+            "open_file_shortcut",
+            "copy_msg_shortcut",
+        ):
+            assert not hasattr(viewer, attr), (
+                f"LogViewerWidget.{attr} should be private"
+            )
+            assert hasattr(viewer, f"_{attr}"), f"Expected LogViewerWidget._{attr}"
+
+        for attr in (
+            "filter_lbl",
+            "filter_edit",
+            "open_btn",
+            "clear_btn",
+            "autoscroll_check",
+        ):
+            assert not hasattr(viewer.toolbar, attr), (
+                f"LogToolbar.{attr} should be private"
+            )
+            assert hasattr(viewer.toolbar, f"_{attr}"), f"Expected LogToolbar._{attr}"
+
+    def test_top_level_public_exports(self):
+        """Top-level logslate exports LogViewerConfig and public type aliases."""
+        import logslate
+
+        expected = {
+            "ColorInput",
+            "ColorResolver",
+            "ColorValue",
+            "LogColors",
+            "LogEntry",
+            "LogExporter",
+            "LogFileReaderThread",
+            "LogFilterModel",
+            "LogInput",
+            "LogMetricsModel",
+            "LogParser",
+            "LogSeverity",
+            "LogTableModel",
+            "LogViewerConfig",
+            "LogViewerWidget",
+            "LoguruMessage",
+            "QtLogHandler",
+            "QtLoguruSink",
+            "__version__",
+        }
+        assert expected.issubset(set(logslate.__all__))
+        for name in expected:
+            assert hasattr(logslate, name), f"Missing top-level export: {name}"

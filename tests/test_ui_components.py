@@ -28,9 +28,9 @@ class TestLogToolbar:
         received: list[str] = []
         toolbar.filter_changed.connect(received.append)
 
-        toolbar.filter_edit.setText("r")
-        toolbar.filter_edit.setText("re")
-        toolbar.filter_edit.setText("redis")
+        toolbar._filter_edit.setText("r")
+        toolbar._filter_edit.setText("re")
+        toolbar._filter_edit.setText("redis")
         assert received == []
         assert toolbar._filter_timer.isActive() is True
 
@@ -45,7 +45,7 @@ class TestLogToolbar:
         received: list[str] = []
         toolbar.filter_changed.connect(received.append)
 
-        toolbar.filter_edit.setText("timeout")
+        toolbar._filter_edit.setText("timeout")
         assert toolbar._filter_timer.isActive() is True
 
         toolbar.apply_filter_now()
@@ -65,10 +65,10 @@ class TestLogToolbar:
         toolbar.clear_requested.connect(lambda: cleared.append(True))
         toolbar.auto_scroll_toggled.connect(auto_scroll_states.append)
 
-        qtbot.mouseClick(toolbar.open_btn, Qt.MouseButton.LeftButton)
-        qtbot.mouseClick(toolbar.clear_btn, Qt.MouseButton.LeftButton)
-        toolbar.autoscroll_check.setChecked(False)
-        toolbar.autoscroll_check.setChecked(True)
+        qtbot.mouseClick(toolbar._open_btn, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(toolbar._clear_btn, Qt.MouseButton.LeftButton)
+        toolbar._autoscroll_check.setChecked(False)
+        toolbar._autoscroll_check.setChecked(True)
 
         assert opened == [True]
         assert cleared == [True]
@@ -77,9 +77,9 @@ class TestLogToolbar:
         # Programmatic setter updates checkbox state silently (no signal echo)
         auto_scroll_states.clear()
         toolbar.set_auto_scroll(False)
-        assert toolbar.autoscroll_check.isChecked() is False
+        assert toolbar._autoscroll_check.isChecked() is False
         toolbar.set_auto_scroll(True)
-        assert toolbar.autoscroll_check.isChecked() is True
+        assert toolbar._autoscroll_check.isChecked() is True
         assert auto_scroll_states == []
 
     def test_visibility_enable_and_stop_timers(self, qtbot):
@@ -102,11 +102,11 @@ class TestLogToolbar:
         assert toolbar.can_open_file is True
 
         toolbar.set_clear_button_visible(False)
-        assert toolbar.clear_btn.isHidden() is True
+        assert toolbar._clear_btn.isHidden() is True
         toolbar.set_clear_button_visible(True)
-        assert toolbar.clear_btn.isHidden() is False
+        assert toolbar._clear_btn.isHidden() is False
 
-        toolbar.filter_edit.setText("pending")
+        toolbar._filter_edit.setText("pending")
         assert toolbar._filter_timer.isActive() is True
         toolbar.stop_timers()
         assert toolbar._filter_timer.isActive() is False

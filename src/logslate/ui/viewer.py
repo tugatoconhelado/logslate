@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -54,6 +55,55 @@ from .toolbar import LogToolbar
 __all__ = ["LogViewerWidget"]
 
 
+@dataclass(frozen=True, slots=True)
+class LogViewerConfig:
+    """Immutable configuration for ``LogViewerWidget``."""
+
+    max_entries: int = LogTableModel.DEFAULT_MAX_ENTRIES
+    show_open_button: bool = True
+    show_clear_button: bool = True
+    show_sidebar: bool = True
+    show_toolbar: bool = True
+    show_statusbar: bool = True
+    colors: ColorInput | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_entries < 10:
+            raise ValueError(
+                f"max_entries must be at least 10 (got {self.max_entries})."
+            )
+
+    @classmethod
+    def embedded(
+        cls,
+        *,
+        max_entries: int = LogTableModel.DEFAULT_MAX_ENTRIES,
+        colors: ColorInput | None = None,
+    ) -> LogViewerConfig:
+        """Preset for an embedded live log panel (hides the Open button)."""
+        return cls(
+            max_entries=max_entries,
+            show_open_button=False,
+            colors=colors,
+        )
+
+    @classmethod
+    def minimal(
+        cls,
+        *,
+        max_entries: int = LogTableModel.DEFAULT_MAX_ENTRIES,
+        colors: ColorInput | None = None,
+    ) -> LogViewerConfig:
+        """Preset for a compact table-only log viewer."""
+        return cls(
+            max_entries=max_entries,
+            show_sidebar=False,
+            show_toolbar=False,
+            show_statusbar=False,
+            colors=colors,
+        )
+
+
 class LogViewerWidget(QWidget):
     """
     Reusable ``QWidget`` for viewing, filtering, and exporting log entries.
@@ -80,15 +130,7 @@ class LogViewerWidget(QWidget):
     file_load_error = Signal(str)
 
     def __init__(
-        self,
-        parent: QWidget | None = None,
-        max_entries: int = 10_000,
-        show_open_button: bool = True,
-        show_clear_button: bool = True,
-        show_sidebar: bool = True,
-        show_toolbar: bool = True,
-        show_statusbar: bool = True,
-        colors: ColorInput | None = None,
+        self, parent: QWidget | None = None, *, config: LogViewerConfig | None = None
     ) -> None:
         """
         Initialize the Log Viewer widget.
@@ -118,6 +160,7 @@ class LogViewerWidget(QWidget):
         """
         super().__init__(parent)
 
+        cfg: LogViewerConfig = config if config else LogViewerConfig()
         self._auto_scroll: bool = True
         self._updating_view: bool = False
         self._quit_hook_connected: bool = False
@@ -130,7 +173,7 @@ class LogViewerWidget(QWidget):
 
         self._color_resolver = ColorResolver(self)
         self.table_model = LogTableModel(
-            self, max_entries=max_entries, color_resolver=self._color_resolver
+            self, max_entries=cfg.max_entries, color_resolver=self._color_resolver
         )
         self.metrics_model = LogMetricsModel(self, color_resolver=self._color_resolver)
         self.filter_model = LogFilterModel(self)
@@ -138,7 +181,7 @@ class LogViewerWidget(QWidget):
 
         self._file_loader = _FileLoadController(self)
 
-        self.init_ui()
+        self._init_ui()
 
         self._row_heights = _RowHeightSynchronizer(
             parent=self,
@@ -148,20 +191,20 @@ class LogViewerWidget(QWidget):
             default_row_height=self._default_row_height,
         )
 
-        self.setup_connections()
-        self.setup_shortcuts()
+        self._setup_connections()
+        self._setup_shortcuts()
 
         # Apply initial visibility settings
-        self.set_open_button_visible(show_open_button)
-        self.set_clear_button_visible(show_clear_button)
-        self.set_sidebar_visible(show_sidebar)
-        self.set_toolbar_visible(show_toolbar)
-        self.set_statusbar_visible(show_statusbar)
+        self.set_open_button_visible(cfg.show_open_button)
+        self.set_clear_button_visible(cfg.show_clear_button)
+        self.set_sidebar_visible(cfg.show_sidebar)
+        self.set_toolbar_visible(cfg.show_toolbar)
+        self.set_statusbar_visible(cfg.show_statusbar)
 
         # Apply automatic light/dark default palette and any explicit overrides
         self._sync_theme_palette()
-        if colors is not None:
-            self.set_colors(colors)
+        if cfg.colors is not None:
+            self.set_colors(cfg.colors)
 
         self._ensure_quit_hook()
 
@@ -169,18 +212,18 @@ class LogViewerWidget(QWidget):
     # UI connections and visibility
     # =========================================================================
 
-    def init_ui(self) -> None:
+    def _init_ui(self) -> None:
         """Initialize UI elements of the widget."""
         self.setWindowTitle("Log Viewer Widget")
 
-        self.main_layout = QVBoxLayout()
-        self.main_layout.setContentsMargins(0, 0, 0, 0)
-        self.main_layout.setSpacing(6)
+        self._main_layout = QVBoxLayout()
+        self._main_layout.setContentsMargins(0, 0, 0, 0)
+        self._main_layout.setSpacing(6)
 
         self._toolbar = LogToolbar(self)
 
         # -- Central Workspace --
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
 
         # Left sidebar: Metrics tree
         self.level_tree = QTreeView(self)
@@ -199,7 +242,7 @@ class LogViewerWidget(QWidget):
             0, QHeaderView.ResizeMode.ResizeToContents
         )
         self.level_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.splitter.addWidget(self.level_tree)
+        self._splitter.addWidget(self.level_tree)
 
         # Central log table
         self.log_table = QTableView(self)
@@ -231,26 +274,26 @@ class LogViewerWidget(QWidget):
         self.log_table.setColumnWidth(1, 90)
         self.log_table.setColumnWidth(2, 140)
 
-        self.splitter.addWidget(self.log_table)
-        self.splitter.setSizes([220, 880])
+        self._splitter.addWidget(self.log_table)
+        self._splitter.setSizes([220, 880])
 
         # -- Bottom status bar area --
-        self.status_widget = QWidget(self)
-        self.status_layout = QHBoxLayout(self.status_widget)
-        self.status_layout.setContentsMargins(6, 2, 6, 4)
-        self.status_lbl = QLabel(self)
-        self.filter_status_lbl = QLabel("Level Filter: All", self)
+        self._status_widget = QWidget(self)
+        self._status_layout = QHBoxLayout(self._status_widget)
+        self._status_layout.setContentsMargins(6, 2, 6, 4)
+        self._status_lbl = QLabel(self)
+        self._filter_status_lbl = QLabel("Level Filter: All", self)
         self._update_status()
 
-        self.status_layout.addWidget(self.status_lbl, stretch=1)
-        self.status_layout.addWidget(self.filter_status_lbl)
+        self._status_layout.addWidget(self._status_lbl, stretch=1)
+        self._status_layout.addWidget(self._filter_status_lbl)
 
-        self.main_layout.addWidget(self._toolbar)
-        self.main_layout.addWidget(self.splitter, stretch=1)
-        self.main_layout.addWidget(self.status_widget)
-        self.setLayout(self.main_layout)
+        self._main_layout.addWidget(self._toolbar)
+        self._main_layout.addWidget(self._splitter, stretch=1)
+        self._main_layout.addWidget(self._status_widget)
+        self.setLayout(self._main_layout)
 
-    def setup_connections(self) -> None:
+    def _setup_connections(self) -> None:
         """Connect signals and slots across models, views, and UI collaborators."""
         self.log_table.customContextMenuRequested.connect(self._create_context_menu)
         self.log_received.connect(self.handle_log)
@@ -278,26 +321,26 @@ class LogViewerWidget(QWidget):
         self._file_loader.load_error.connect(self._on_file_read_error)
         self._file_loader.validation_error.connect(self._on_file_validation_error)
 
-    def setup_shortcuts(self) -> None:
+    def _setup_shortcuts(self) -> None:
         """
         Configure widget-scoped keyboard shortcuts for open and copy actions.
 
         Both shortcuts use ``WidgetWithChildrenShortcut`` context so embedded
         viewers do not collide with host window shortcuts such as ``Ctrl+O``.
         """
-        self.open_file_shortcut = QShortcut(
+        self._open_file_shortcut = QShortcut(
             QKeySequence.StandardKey.Open,
             self,
             context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
         )
-        self.open_file_shortcut.activated.connect(self._on_open_shortcut_activated)
+        self._open_file_shortcut.activated.connect(self._on_open_shortcut_activated)
 
-        self.copy_msg_shortcut = QShortcut(
+        self._copy_msg_shortcut = QShortcut(
             QKeySequence.StandardKey.Copy,
             self.log_table,
             context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
         )
-        self.copy_msg_shortcut.activated.connect(self._copy_selected_messages)
+        self._copy_msg_shortcut.activated.connect(self._copy_selected_messages)
 
     @Slot()
     def _on_open_shortcut_activated(self) -> None:
@@ -337,7 +380,7 @@ class LogViewerWidget(QWidget):
     @Slot(bool)
     def set_statusbar_visible(self, visible: bool) -> None:
         """Show or hide the bottom status bar."""
-        self.status_widget.setVisible(visible)
+        self._status_widget.setVisible(visible)
 
     # -------------------------------------------------------------------------
     # Severity colors & adaptive light/dark theme
@@ -886,7 +929,7 @@ class LogViewerWidget(QWidget):
         text : str
             Status text to display.
         """
-        self.status_lbl.setText(text)
+        self._status_lbl.setText(text)
 
     def _update_filter_status(self) -> None:
         """Update the filter status label for active level, origin, and text filters."""
@@ -912,7 +955,7 @@ class LogViewerWidget(QWidget):
         if text_filter:
             parts.append(f"Text: '{text_filter}'")
 
-        self.filter_status_lbl.setText(" | ".join(parts))
+        self._filter_status_lbl.setText(" | ".join(parts))
 
     # -------------------------------------------------------------------------
     # Shutdown

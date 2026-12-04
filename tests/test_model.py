@@ -250,6 +250,11 @@ class TestLogTableModel:
         assert table_model.toggle_expansion(99) is False
         assert table_model.expanded_rows == frozenset()
 
+    def test_max_entries_is_keyword_only(self):
+        """Optional max_entries must be passed by keyword."""
+        with pytest.raises(TypeError):
+            LogTableModel(None, 50)  # ty: ignore[too-many-positional-arguments]
+
 
 def _find_child_pair(metrics_model: LogMetricsModel, root_row: int, label: str):
     """Find ``(label_item, count_item)`` under ``root_row`` (0=TOTAL, 1=ORIGINS)."""

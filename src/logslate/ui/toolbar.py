@@ -70,45 +70,45 @@ class LogToolbar(QWidget):
         self._filter_layout.setContentsMargins(0, 0, 0, 0)
         self._filter_layout.setSpacing(6)
 
-        self.filter_lbl = QLabel("Filter:", self)
-        self._filter_layout.addWidget(self.filter_lbl)
+        self._filter_lbl = QLabel("Filter:", self)
+        self._filter_layout.addWidget(self._filter_lbl)
 
-        self.filter_edit = QLineEdit(self)
-        self.filter_edit.setPlaceholderText(
+        self._filter_edit = QLineEdit(self)
+        self._filter_edit.setPlaceholderText(
             "Type to filter log entries (supports regex)"
         )
-        self.filter_edit.setToolTip(
+        self._filter_edit.setToolTip(
             "Type plain text or a regular expression to filter rows in real time."
         )
-        self.filter_edit.setClearButtonEnabled(True)
-        self._filter_layout.addWidget(self.filter_edit)
+        self._filter_edit.setClearButtonEnabled(True)
+        self._filter_layout.addWidget(self._filter_edit)
 
         self._layout.addLayout(self._filter_layout, stretch=1)
 
-        self.open_btn = QPushButton("Open", self)
-        self.open_btn.setToolTip(
+        self._open_btn = QPushButton("Open", self)
+        self._open_btn.setToolTip(
             "Asynchronously load and parse a .log, .txt, or .jsonl file."
         )
-        self._layout.addWidget(self.open_btn)
+        self._layout.addWidget(self._open_btn)
 
-        self.clear_btn = QPushButton("Clear", self)
-        self.clear_btn.setToolTip("Clear all log entries from the table.")
-        self._layout.addWidget(self.clear_btn)
+        self._clear_btn = QPushButton("Clear", self)
+        self._clear_btn.setToolTip("Clear all log entries from the table.")
+        self._layout.addWidget(self._clear_btn)
 
-        self.autoscroll_check = QCheckBox("Auto-scroll", self)
-        self.autoscroll_check.setChecked(True)
-        self.autoscroll_check.setToolTip(
+        self._autoscroll_check = QCheckBox("Auto-scroll", self)
+        self._autoscroll_check.setChecked(True)
+        self._autoscroll_check.setToolTip(
             "Automatically scroll to show the latest log entry."
         )
-        self._layout.addWidget(self.autoscroll_check)
+        self._layout.addWidget(self._autoscroll_check)
 
     def _setup_connections(self) -> None:
         """Wire child widget signals to toolbar debounce and semantic signals."""
-        self.filter_edit.textChanged.connect(self._on_filter_text_changed)
+        self._filter_edit.textChanged.connect(self._on_filter_text_changed)
         self._filter_timer.timeout.connect(self.apply_filter_now)
-        self.open_btn.clicked.connect(self.open_requested)
-        self.clear_btn.clicked.connect(self.clear_requested)
-        self.autoscroll_check.toggled.connect(self.auto_scroll_toggled)
+        self._open_btn.clicked.connect(self.open_requested)
+        self._clear_btn.clicked.connect(self.clear_requested)
+        self._autoscroll_check.toggled.connect(self.auto_scroll_toggled)
 
     # =========================================================================
     # Properties & public slots
@@ -119,15 +119,15 @@ class LogToolbar(QWidget):
         """Return ``True`` when the toolbar and its ``Open`` button are active."""
         return (
             not self.isHidden()
-            and not self.open_btn.isHidden()
-            and self.open_btn.isEnabled()
+            and not self._open_btn.isHidden()
+            and self._open_btn.isEnabled()
         )
 
     @Slot()
     def apply_filter_now(self) -> None:
         """Cancel any pending debounce delay and emit ``filter_changed`` immediately."""
         self._filter_timer.stop()
-        self.filter_changed.emit(self.filter_edit.text())
+        self.filter_changed.emit(self._filter_edit.text())
 
     @Slot()
     def stop_timers(self) -> None:
@@ -144,7 +144,7 @@ class LogToolbar(QWidget):
         visible : bool
             ``True`` to show the button, ``False`` to hide it.
         """
-        self.open_btn.setVisible(visible)
+        self._open_btn.setVisible(visible)
 
     @Slot(bool)
     def set_open_button_enabled(self, enabled: bool) -> None:
@@ -156,7 +156,7 @@ class LogToolbar(QWidget):
         enabled : bool
             ``True`` to enable the button, ``False`` to disable it while loading.
         """
-        self.open_btn.setEnabled(enabled)
+        self._open_btn.setEnabled(enabled)
 
     @Slot(bool)
     def set_clear_button_visible(self, visible: bool) -> None:
@@ -168,14 +168,14 @@ class LogToolbar(QWidget):
         visible : bool
             ``True`` to show the button, ``False`` to hide it.
         """
-        self.clear_btn.setVisible(visible)
+        self._clear_btn.setVisible(visible)
 
     @Slot(bool)
     def set_auto_scroll(self, enabled: bool) -> None:
         """
         Programmatically update the ``Auto-scroll`` checkbox without echoing signals.
 
-        Blocks signals on ``autoscroll_check`` while syncing state so methods
+        Blocks signals on ``_autoscroll_check`` while syncing state so methods
         flowing down into the toolbar never re-emit ``auto_scroll_toggled``
         back up to the viewer.
 
@@ -184,8 +184,8 @@ class LogToolbar(QWidget):
         enabled : bool
             ``True`` to check auto-scroll, ``False`` to uncheck it.
         """
-        with QSignalBlocker(self.autoscroll_check):
-            self.autoscroll_check.setChecked(enabled)
+        with QSignalBlocker(self._autoscroll_check):
+            self._autoscroll_check.setChecked(enabled)
 
     # =========================================================================
     # Internal slots
