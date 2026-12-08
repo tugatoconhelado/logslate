@@ -55,7 +55,7 @@ class TestLogViewerWidget:
         assert summary["ERROR"] == 1
         assert summary["DEBUG"] == 1
         assert summary["CRITICAL"] == 0
-        assert viewer._status_lbl.text() == "Showing all 5 logs"
+        assert viewer.status_bar.message == "Showing all 5 logs"
 
     def test_text_filter_input_updates_table_and_status(self, viewer, sample_entries):
         """Test typing in filter_edit filters rows and updates status label."""
@@ -65,11 +65,11 @@ class TestLogViewerWidget:
         viewer.toolbar._filter_edit.setText("redis")
         viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 1
-        assert viewer._status_lbl.text() == "Showing 1 of 5 logs"
+        assert viewer.status_bar.message == "Showing 1 of 5 logs"
         viewer.toolbar._filter_edit.clear()
         viewer.toolbar.apply_filter_now()
         assert viewer.filter_model.rowCount() == 5
-        assert viewer._status_lbl.text() == "Showing all 5 logs"
+        assert viewer.status_bar.message == "Showing all 5 logs"
 
     def test_sidebar_checkbox_filters_by_level(self, viewer, sample_entries):
         """Unchecking levels in the sidebar filters the table and updates labels."""
@@ -80,14 +80,14 @@ class TestLogViewerWidget:
         # Uncheck INFO (2 entries in sample_entries are INFO)
         assert viewer.set_level_checked("INFO", False) is True
         assert viewer.filter_model.rowCount() == 3
-        assert viewer._status_lbl.text() == "Showing 3 of 5 logs"
-        assert "INFO" not in viewer._filter_status_lbl.text()
+        assert viewer.status_bar.message == "Showing 3 of 5 logs"
+        assert "INFO" not in viewer.status_bar.filter_summary
 
         # Re-check TOTAL to restore all levels
         assert viewer.set_level_checked("TOTAL", True) is True
         assert viewer.filter_model.rowCount() == 5
-        assert viewer._filter_status_lbl.text() == "Level Filter: All"
-        assert viewer._status_lbl.text() == "Showing all 5 logs"
+        assert viewer.status_bar.filter_summary == "Level Filter: All"
+        assert viewer.status_bar.message == "Showing all 5 logs"
 
     def test_clear_button_resets_table_and_metrics(self, viewer, sample_entries, qtbot):
         """Test clicking the Clear button clears table rows and resets counters."""
@@ -103,7 +103,7 @@ class TestLogViewerWidget:
         assert viewer.table_model.rowCount() == 0
         assert viewer.filter_model.rowCount() == 0
         assert viewer.get_metrics_summary()["TOTAL"] == 0
-        assert viewer._status_lbl.text() == "No logs loaded"
+        assert viewer.status_bar.message == "No logs loaded"
 
     def test_autoscroll_checkbox_toggle(self, viewer):
         """Test toggling the auto-scroll checkbox updates internal state."""
@@ -211,7 +211,7 @@ class TestLogViewerWidget:
         assert widget.toolbar._clear_btn.isHidden() is True
         assert widget.level_tree.isHidden() is True
         assert widget.toolbar.isHidden() is True
-        assert widget._status_widget.isHidden() is True
+        assert widget.status_bar.isHidden() is True
 
         # Re-enable via public setter methods
         widget.set_toolbar_visible(True)
@@ -223,7 +223,7 @@ class TestLogViewerWidget:
         assert widget.toolbar._open_btn.isHidden() is False
         assert widget.toolbar._clear_btn.isHidden() is False
         assert widget.level_tree.isHidden() is False
-        assert widget._status_widget.isHidden() is False
+        assert widget.status_bar.isHidden() is False
 
     def test_export_selected_rows_from_widget(
         self, viewer, sample_entries, tmp_path, monkeypatch
@@ -247,7 +247,7 @@ class TestLogViewerWidget:
         assert out_file.exists()
         lines = out_file.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
-        assert viewer._status_lbl.text() == "Exported 2 log(s) to filtered_info.log"
+        assert viewer.status_bar.message == "Exported 2 log(s) to filtered_info.log"
 
     def test_alert_logged_signal_emits_on_error_and_critical(
         self, viewer, sample_entries
@@ -385,7 +385,7 @@ class TestLogViewerWidget:
         assert started == []
         assert len(errors) == 1
         assert "not a regular file" in errors[0].lower()
-        assert viewer._status_lbl.text() == errors[0]
+        assert viewer.status_bar.message == errors[0]
         assert modal_calls == []
 
     def test_invalid_path_during_active_load_is_non_modal_and_preserves_load(
@@ -449,7 +449,7 @@ class TestLogViewerWidget:
 
     def test_initial_status_label_matches_empty_state(self, viewer):
         """Initial empty status label matches post-clear 'No logs loaded' text."""
-        assert viewer._status_lbl.text() == "No logs loaded"
+        assert viewer.status_bar.message == "No logs loaded"
 
     def test_expanded_row_height_resyncs_across_filtering_and_clear(self, viewer):
         """Expanded row height follows its entry across filter changes and clears."""
@@ -748,7 +748,7 @@ class TestLogViewerWidget:
         assert viewer.set_origin_checked("redis_client", False) is True
         viewer.filter_text("memory")
 
-        status_text = viewer._filter_status_lbl.text()
+        status_text = viewer.status_bar.filter_summary
         assert "Origins:" in status_text
         assert "Text: 'memory'" in status_text
 
@@ -909,7 +909,7 @@ class TestLogViewerConfig:
         assert widget.table_model.max_entries == 25
         assert widget.level_tree.isHidden() is True
         assert widget.toolbar.isHidden() is True
-        assert widget._status_widget.isHidden() is True
+        assert widget.status_bar.isHidden() is True
 
         # Positional config is rejected
         with pytest.raises(TypeError):
@@ -927,10 +927,6 @@ class TestLogViewerConfig:
             "setup_shortcuts",
             "main_layout",
             "splitter",
-            "status_widget",
-            "status_layout",
-            "status_lbl",
-            "filter_status_lbl",
             "open_file_shortcut",
             "copy_msg_shortcut",
         ):
@@ -938,6 +934,14 @@ class TestLogViewerConfig:
                 f"LogViewerWidget.{attr} should be private"
             )
             assert hasattr(viewer, f"_{attr}"), f"Expected LogViewerWidget._{attr}"
+
+        for attr in ("status_lbl", "filter_status_lbl"):
+            assert not hasattr(viewer.status_bar, attr), (
+                f"LogStatusBar.{attr} should be private"
+            )
+            assert hasattr(viewer.status_bar, f"_{attr}"), (
+                f"Expected LogStatusBar._{attr}"
+            )
 
         for attr in (
             "filter_lbl",
@@ -979,3 +983,28 @@ class TestLogViewerConfig:
         assert expected.issubset(set(logslate.__all__))
         for name in expected:
             assert hasattr(logslate, name), f"Missing top-level export: {name}"
+
+    def test_scroll_per_pixel_and_column_sizing(self, viewer):
+        """Table uses ScrollPerPixel, font-sized timestamp col, and fixed Count col."""
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import QHeaderView, QTableView
+
+        assert (
+            viewer.log_table.verticalScrollMode()
+            == QTableView.ScrollMode.ScrollPerPixel
+        )
+
+        tree_header = viewer.level_tree.header()
+        assert tree_header.stretchLastSection() is False
+        assert tree_header.sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
+        assert (
+            tree_header.sectionResizeMode(1) == QHeaderView.ResizeMode.ResizeToContents
+        )
+
+        expected_ts_width = (
+            QFontMetrics(viewer.log_table.font()).horizontalAdvance(
+                "2024-06-01 10:00:00.000"
+            )
+            + 16
+        )
+        assert viewer.log_table.columnWidth(0) == expected_ts_width

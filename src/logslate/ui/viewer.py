@@ -30,9 +30,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFileDialog,
-    QHBoxLayout,
     QHeaderView,
-    QLabel,
     QMenu,
     QMessageBox,
     QScrollBar,
@@ -50,6 +48,7 @@ from ..theme import ColorInput, ColorResolver
 from ..types import LogEntry, LogInput
 from .file_loader import _FileLoadController
 from .row_heights import _RowHeightSynchronizer
+from .status_bar import LogStatusBar
 from .toolbar import LogToolbar
 
 __all__ = ["LogViewerWidget"]
@@ -238,10 +237,10 @@ class LogViewerWidget(QWidget):
         self.level_tree.setToolTip(
             "Check or uncheck severity levels and origins to filter the log table."
         )
-        self.level_tree.header().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.level_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        tree_header = self.level_tree.header()
+        tree_header.setStretchLastSection(False)
+        tree_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._splitter.addWidget(self.level_tree)
 
         # Central log table
@@ -251,12 +250,14 @@ class LogViewerWidget(QWidget):
         self.log_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.log_table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.log_table.setWordWrap(True)
+        self.log_table.setVerticalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
         self.log_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         font: QFont = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(10)
         self.log_table.setFont(font)
-        self._default_row_height: int = max(24, QFontMetrics(font).height() + 8)
+        font_metrics = QFontMetrics(font)
+        self._default_row_height: int = max(24, font_metrics.height() + 8)
 
         v_header = self.log_table.verticalHeader()
         v_header.setVisible(False)
@@ -270,7 +271,8 @@ class LogViewerWidget(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
 
-        self.log_table.setColumnWidth(0, 175)
+        ts_width = font_metrics.horizontalAdvance("2024-06-01 10:00:00.000") + 16
+        self.log_table.setColumnWidth(0, ts_width)
         self.log_table.setColumnWidth(1, 90)
         self.log_table.setColumnWidth(2, 140)
 
@@ -278,19 +280,11 @@ class LogViewerWidget(QWidget):
         self._splitter.setSizes([220, 880])
 
         # -- Bottom status bar area --
-        self._status_widget = QWidget(self)
-        self._status_layout = QHBoxLayout(self._status_widget)
-        self._status_layout.setContentsMargins(6, 2, 6, 4)
-        self._status_lbl = QLabel(self)
-        self._filter_status_lbl = QLabel("Level Filter: All", self)
-        self._update_status()
-
-        self._status_layout.addWidget(self._status_lbl, stretch=1)
-        self._status_layout.addWidget(self._filter_status_lbl)
+        self._status_bar = LogStatusBar(self)
 
         self._main_layout.addWidget(self._toolbar)
         self._main_layout.addWidget(self._splitter, stretch=1)
-        self._main_layout.addWidget(self._status_widget)
+        self._main_layout.addWidget(self._status_bar)
         self.setLayout(self._main_layout)
 
     def _setup_connections(self) -> None:
@@ -316,7 +310,7 @@ class LogViewerWidget(QWidget):
 
         self._file_loader.load_started.connect(self._on_file_load_started)
         self._file_loader.chunk_ready.connect(self._ingest_batch)
-        self._file_loader.progress_message.connect(self._update_status_lbl)
+        self._file_loader.progress_message.connect(self._status_bar.set_message)
         self._file_loader.load_completed.connect(self._on_file_read_finished)
         self._file_loader.load_error.connect(self._on_file_read_error)
         self._file_loader.validation_error.connect(self._on_file_validation_error)
@@ -357,6 +351,11 @@ class LogViewerWidget(QWidget):
         """Return the top ``LogToolbar`` widget."""
         return self._toolbar
 
+    @property
+    def status_bar(self) -> LogStatusBar:
+        """Return the bottom ``LogStatusBar`` widget."""
+        return self._status_bar
+
     @Slot(bool)
     def set_open_button_visible(self, visible: bool) -> None:
         """Show or hide the 'Open' log file button in the top toolbar."""
@@ -380,7 +379,7 @@ class LogViewerWidget(QWidget):
     @Slot(bool)
     def set_statusbar_visible(self, visible: bool) -> None:
         """Show or hide the bottom status bar."""
-        self._status_widget.setVisible(visible)
+        self._status_bar.setVisible(visible)
 
     # -------------------------------------------------------------------------
     # Severity colors & adaptive light/dark theme
@@ -487,15 +486,10 @@ class LogViewerWidget(QWidget):
         self._ingest_batch(batch, emit_alerts=True)
 
     def _update_status(self) -> None:
-        """Update the status label with the current number of logs."""
-        total = self.table_model.rowCount()
-        filtered = self.filter_model.rowCount()
-        if total == 0:
-            self._update_status_lbl("No logs loaded")
-        elif total == filtered:
-            self._update_status_lbl(f"Showing all {total:,} logs")
-        else:
-            self._update_status_lbl(f"Showing {filtered:,} of {total:,} logs")
+        """Update the status bar with the current total and visible row counts."""
+        self._status_bar.set_counts(
+            self.table_model.rowCount(), self.filter_model.rowCount()
+        )
 
     def add_marker(self, label: str = "Marker") -> None:
         """
@@ -785,12 +779,12 @@ class LogViewerWidget(QWidget):
 
         try:
             count = LogExporter.export(entries, file_path)
-            self._update_status_lbl(
+            self._status_bar.set_message(
                 f"Exported {count:,} log(s) to {Path(file_path).name}"
             )
         except OSError as exc:
             err_msg = f"Failed to export logs: {exc}"
-            self._update_status_lbl(err_msg)
+            self._status_bar.set_message(err_msg)
             self._show_warning("Export Error", err_msg)
 
     @Slot()
@@ -876,7 +870,7 @@ class LogViewerWidget(QWidget):
     @Slot(str)
     def _on_file_load_started(self, file_path: str) -> None:
         """Update status, disable the Open button, and emit ``file_load_started``."""
-        self._update_status_lbl(f"Loading {Path(file_path).name}...")
+        self._status_bar.set_message(f"Loading {Path(file_path).name}...")
         self._toolbar.set_open_button_enabled(False)
         self.file_load_started.emit(file_path)
 
@@ -891,14 +885,14 @@ class LogViewerWidget(QWidget):
     def _on_file_read_error(self, err_msg: str) -> None:
         """Handle asynchronous background file-read errors."""
         self._toolbar.set_open_button_enabled(True)
-        self._update_status_lbl(f"Error loading file: {err_msg}")
+        self._status_bar.set_message(f"Error loading file: {err_msg}")
         self.file_load_error.emit(err_msg)
         self._show_warning("Log File Read Error", err_msg)
 
     @Slot(str)
     def _on_file_validation_error(self, err_msg: str) -> None:
         """Handle synchronous path validation errors without blocking modals."""
-        self._update_status_lbl(err_msg)
+        self._status_bar.set_message(err_msg)
         self.file_load_error.emit(err_msg)
 
     # -------------------------------------------------------------------------
@@ -919,43 +913,13 @@ class LogViewerWidget(QWidget):
         if self.isVisible():
             QMessageBox.warning(self, title, message)
 
-    @Slot(str)
-    def _update_status_lbl(self, text: str) -> None:
-        """
-        Update the status bar message label.
-
-        Parameters
-        ----------
-        text : str
-            Status text to display.
-        """
-        self._status_lbl.setText(text)
-
     def _update_filter_status(self) -> None:
-        """Update the filter status label for active level, origin, and text filters."""
-        allowed_levels = self.filter_model.allowed_levels
-        if allowed_levels is None:
-            level_part = "Level Filter: All"
-        elif not allowed_levels:
-            level_part = "Level Filter: None"
-        else:
-            sorted_lvls = ", ".join(sorted(allowed_levels))
-            level_part = f"Level Filter: {sorted_lvls}"
-
-        parts = [level_part]
-
-        allowed_origins = self.filter_model.allowed_origins
-        if allowed_origins is not None:
-            if not allowed_origins:
-                parts.append("Origins: None")
-            else:
-                parts.append(f"Origins: {len(allowed_origins)} selected")
-
-        text_filter = self.filter_model.text_filter
-        if text_filter:
-            parts.append(f"Text: '{text_filter}'")
-
-        self._filter_status_lbl.setText(" | ".join(parts))
+        """Update the status bar summary for active level, origin, and text filters."""
+        self._status_bar.set_filter_summary(
+            allowed_levels=self.filter_model.allowed_levels,
+            allowed_origins=self.filter_model.allowed_origins,
+            text_filter=self.filter_model.text_filter,
+        )
 
     # -------------------------------------------------------------------------
     # Shutdown

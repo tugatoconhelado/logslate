@@ -75,7 +75,7 @@ class TestRunApp:
             assert len(created) == 1
             viewer = created[0]
             assert viewer.windowTitle() == "LogSlate"
-            assert "not found" in viewer._status_lbl.text().lower()
+            assert "not found" in viewer.status_bar.message.lower()
             captured = capsys.readouterr()
             assert "does not exist" in captured.err
         finally:
