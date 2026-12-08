@@ -1,4 +1,4 @@
-"""Unit tests for LogToolbar, _RowHeightSynchronizer, and _FileLoadController."""
+"""Unit tests for LogToolbar, LogStatusBar, _RowHeightSynchronizer, and loader."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QHeaderView, QTableView
 from logslate.models import LogFilterModel, LogTableModel
 from logslate.parser import LogParser
 from logslate.types import LogEntry
-from logslate.ui import LogToolbar
+from logslate.ui import LogStatusBar, LogToolbar
 from logslate.ui import file_loader as file_loader_mod
 from logslate.ui.file_loader import _FileLoadController
 from logslate.ui.row_heights import _RowHeightSynchronizer
@@ -110,6 +110,64 @@ class TestLogToolbar:
         assert toolbar._filter_timer.isActive() is True
         toolbar.stop_timers()
         assert toolbar._filter_timer.isActive() is False
+
+
+class TestLogStatusBar:
+    """Isolated unit tests for the LogStatusBar widget."""
+
+    def test_initial_state_and_set_message(self, qtbot):
+        """LogStatusBar starts with default status and updates via set_message."""
+        bar = LogStatusBar()
+        qtbot.addWidget(bar)
+
+        assert bar.message == "No logs loaded"
+        assert bar.filter_summary == "Level Filter: All"
+
+        bar.set_message("Loading app.log...")
+        assert bar.message == "Loading app.log..."
+
+    def test_set_counts_formats_empty_all_and_filtered(self, qtbot):
+        """set_counts formats zero, unfiltered, and filtered row counts."""
+        bar = LogStatusBar()
+        qtbot.addWidget(bar)
+
+        bar.set_counts(0, 0)
+        assert bar.message == "No logs loaded"
+
+        bar.set_counts(1250, 1250)
+        assert bar.message == "Showing all 1,250 logs"
+
+        bar.set_counts(1250, 42)
+        assert bar.message == "Showing 42 of 1,250 logs"
+
+    def test_set_filter_summary_formats_levels_origins_and_text(self, qtbot):
+        """set_filter_summary combines active level, origin, and text filters."""
+        bar = LogStatusBar()
+        qtbot.addWidget(bar)
+
+        bar.set_filter_summary(
+            allowed_levels=None, allowed_origins=None, text_filter=""
+        )
+        assert bar.filter_summary == "Level Filter: All"
+
+        bar.set_filter_summary(
+            allowed_levels=frozenset(),
+            allowed_origins=frozenset(),
+            text_filter="timeout",
+        )
+        assert (
+            bar.filter_summary == "Level Filter: None | Origins: None | Text: 'timeout'"
+        )
+
+        bar.set_filter_summary(
+            allowed_levels=frozenset({"WARNING", "ERROR"}),
+            allowed_origins=frozenset({"auth", "db"}),
+            text_filter="redis",
+        )
+        assert (
+            bar.filter_summary
+            == "Level Filter: ERROR, WARNING | Origins: 2 selected | Text: 'redis'"
+        )
 
 
 class TestRowHeightSynchronizer:
