@@ -3,6 +3,7 @@
 import datetime
 import logging
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,19 @@ class _SignalHelper(QObject):
     log_received = Signal(object)
 
 
+@contextmanager
+def _isolated_logger(name: str, handler: logging.Handler, level: int = logging.DEBUG):
+    """Attach ``handler`` to a non-propagating temporary logger and detach on exit."""
+    logger = logging.getLogger(name)
+    logger.setLevel(level)
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        yield logger
+    finally:
+        logger.removeHandler(handler)
+
+
 class TestQtLogHandler:
     """Unit tests for the standard logging QtLogHandler bridge."""
 
@@ -27,14 +41,8 @@ class TestQtLogHandler:
         received: list[LogEntry] = []
         handler = QtLogHandler(target=received.append)
 
-        test_logger = logging.getLogger("test_callable_logger")
-        test_logger.setLevel(logging.DEBUG)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger("test_callable_logger", handler) as test_logger:
             test_logger.warning("Disk usage at %d%%", 90)
-        finally:
-            test_logger.removeHandler(handler)
 
         assert len(received) == 1
         entry = received[0]
@@ -49,15 +57,11 @@ class TestQtLogHandler:
         helper = _SignalHelper()
         handler = QtLogHandler(target=helper.log_received)
 
-        test_logger = logging.getLogger("test_signal_logger")
-        test_logger.setLevel(logging.INFO)
-        test_logger.addHandler(handler)
-
-        try:
-            with qtbot.waitSignal(helper.log_received, timeout=1000) as blocker:
-                test_logger.error("Database connection lost")
-        finally:
-            test_logger.removeHandler(handler)
+        with (
+            _isolated_logger("test_signal_logger", handler, logging.INFO) as logger,
+            qtbot.waitSignal(helper.log_received, timeout=1000) as blocker,
+        ):
+            logger.error("Database connection lost")
 
         entry = blocker.args[0]
         assert isinstance(entry, LogEntry)
@@ -72,21 +76,18 @@ class TestQtLogHandler:
         helper.log_received.connect(received.append)
         handler = QtLogHandler(target=helper.log_received)
 
-        test_logger = logging.getLogger("test_threaded_logger")
-        test_logger.setLevel(logging.INFO)
-        test_logger.addHandler(handler)
+        with _isolated_logger(
+            "test_threaded_logger", handler, logging.INFO
+        ) as test_logger:
 
-        def _worker() -> None:
-            for i in range(10):
-                test_logger.info("Worker event %d", i)
+            def _worker() -> None:
+                for i in range(10):
+                    test_logger.info("Worker event %d", i)
 
-        thread = threading.Thread(target=_worker)
-        try:
+            thread = threading.Thread(target=_worker)
             thread.start()
             thread.join(timeout=2.0)
             qtbot.waitUntil(lambda: len(received) == 10, timeout=2000)
-        finally:
-            test_logger.removeHandler(handler)
 
         assert all(isinstance(e, LogEntry) for e in received)
         assert [e.message for e in received] == [f"Worker event {i}" for i in range(10)]
@@ -97,16 +98,10 @@ class TestQtLogHandler:
         handler = QtLogHandler(target=received.append)
         handler.setLevel(logging.ERROR)
 
-        test_logger = logging.getLogger("test_level_logger")
-        test_logger.setLevel(logging.DEBUG)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger("test_level_logger", handler) as test_logger:
             test_logger.info("Should be ignored")
             test_logger.warning("Should also be ignored")
             test_logger.error("Should be captured")
-        finally:
-            test_logger.removeHandler(handler)
 
         assert len(received) == 1
         assert received[0].level == "ERROR"
@@ -115,7 +110,6 @@ class TestQtLogHandler:
         """Logging inside the target callback does not cause infinite recursion."""
         received: list[LogEntry] = []
         test_logger = logging.getLogger("test_recursion_logger")
-        test_logger.setLevel(logging.DEBUG)
 
         def reentrant_target(entry: LogEntry) -> None:
             received.append(entry)
@@ -123,12 +117,8 @@ class TestQtLogHandler:
             test_logger.info("Nested log from inside target")
 
         handler = QtLogHandler(target=reentrant_target)
-        test_logger.addHandler(handler)
-
-        try:
-            test_logger.info("Outer log message")
-        finally:
-            test_logger.removeHandler(handler)
+        with _isolated_logger("test_recursion_logger", handler) as logger:
+            logger.info("Outer log message")
 
         assert len(received) == 1
         assert received[0].message == "Outer log message"
@@ -140,15 +130,11 @@ class TestQtLogHandler:
             raise RuntimeError("Signal source has been deleted")
 
         handler = QtLogHandler(target=dead_signal_target)
-        test_logger = logging.getLogger("test_dead_signal_logger")
-        test_logger.setLevel(logging.INFO)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger(
+            "test_dead_signal_logger", handler, logging.INFO
+        ) as test_logger:
             # Should not raise or crash
             test_logger.error("Log after widget closed")
-        finally:
-            test_logger.removeHandler(handler)
 
     def test_invalid_target_raises_type_error(self):
         """Passing a non-callable, non-signal target fails eagerly with TypeError."""
@@ -162,16 +148,10 @@ class TestQtLogHandler:
         received: list[LogEntry] = []
         handler = QtLogHandler(target=received.append, level=logging.WARNING)
 
-        test_logger = logging.getLogger("test_init_level_logger")
-        test_logger.setLevel(logging.DEBUG)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger("test_init_level_logger", handler) as test_logger:
             test_logger.info("Ignored info")
             test_logger.warning("Captured warning")
             test_logger.error("Captured error")
-        finally:
-            test_logger.removeHandler(handler)
 
         assert [e.level for e in received] == ["WARNING", "ERROR"]
 
@@ -187,14 +167,10 @@ class TestQtLogHandler:
         handler.setFormatter(_BrokenFormatter())
         monkeypatch.setattr(handler, "handleError", handled.append)
 
-        test_logger = logging.getLogger("test_broken_formatter_logger")
-        test_logger.setLevel(logging.INFO)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger(
+            "test_broken_formatter_logger", handler, logging.INFO
+        ) as test_logger:
             test_logger.error("Boom")
-        finally:
-            test_logger.removeHandler(handler)
 
         assert len(handled) == 1
         assert handled[0].getMessage() == "Boom"
@@ -205,16 +181,12 @@ class TestQtLogHandler:
         handler = QtLogHandler(target=received.append)
         handler.setFormatter(logging.Formatter("[%(funcName)s] %(message)s"))
 
-        test_logger = logging.getLogger("test_formatter_logger")
-        test_logger.setLevel(logging.INFO)
-        test_logger.addHandler(handler)
-
-        try:
+        with _isolated_logger(
+            "test_formatter_logger", handler, logging.INFO
+        ) as test_logger:
             test_logger.info("Formatted message")
             handler.setFormatter(logging.Formatter("%(message)s!", datefmt="%H:%M:%S"))
             test_logger.warning("Custom datefmt")
-        finally:
-            test_logger.removeHandler(handler)
 
         assert len(received) == 2
         first, second = received

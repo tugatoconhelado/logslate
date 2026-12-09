@@ -3,11 +3,13 @@ Unit tests for the logslate.models module.
 """
 
 import dataclasses
+import datetime
 import logging
 import sys
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QColor
 
 from logslate.models import LogMetricsModel, LogTableModel
@@ -123,6 +125,69 @@ class TestLogEntry:
         for field_name in ("message", "level"):
             with pytest.raises(dataclasses.FrozenInstanceError):
                 setattr(entry, field_name, "mutated")
+
+    def test_severity_normalize_edge_cases(self):
+        """LogSeverity.normalize handles None, ints, blanks, numeric strs, and other."""
+        assert LogSeverity.normalize(None) == "INFO"
+        assert LogSeverity.normalize(logging.ERROR) == "ERROR"
+        assert LogSeverity.normalize(25) == "SUCCESS"
+        assert LogSeverity.normalize(77) == "LEVEL 77"
+        assert LogSeverity.normalize("   ") == "INFO"
+        assert LogSeverity.normalize("30") == "WARNING"
+        assert LogSeverity.normalize(object()) == "INFO"  # ty: ignore[invalid-argument-type]
+
+    def test_from_object_loguru_exception_exc_text_and_raw_fallback(self):
+        """LogEntry.from_object handles Loguru exc, LogRecord.exc_text, and raw str."""
+        # 1. Loguru Message with real exception traceback
+        try:
+            raise ValueError("bad input")
+        except ValueError:
+            exc_type, exc_val, exc_tb = sys.exc_info()
+
+        fake_loguru = SimpleNamespace(
+            record={
+                "time": datetime.datetime(2026, 6, 1, 10, 0, 0, 123000),
+                "level": SimpleNamespace(name="ERROR"),
+                "name": "app.worker",
+                "message": "Task crashed",
+                "exception": SimpleNamespace(
+                    type=exc_type, value=exc_val, traceback=exc_tb
+                ),
+            }
+        )
+        loguru_entry = LogEntry.from_object(fake_loguru)
+        assert loguru_entry.timestamp == "2026-06-01 10:00:00.123"
+        assert loguru_entry.level == "ERROR"
+        assert loguru_entry.origin == "app.worker"
+        assert "Task crashed" in loguru_entry.message
+        assert "ValueError: bad input" in loguru_entry.message
+        assert loguru_entry.raw is None
+
+        # 2. LogRecord with pre-formatted exc_text
+        record = logging.LogRecord(
+            name="exc_text_logger",
+            level=logging.ERROR,
+            pathname="app.py",
+            lineno=10,
+            msg="Failed",
+            args=(),
+            exc_info=None,
+        )
+        record.exc_text = "Traceback (cached):\nRuntimeError: cached boom"
+        rec_entry = LogEntry.from_object(record)
+        assert (
+            rec_entry.message
+            == "Failed\nTraceback (cached):\nRuntimeError: cached boom"
+        )
+        assert rec_entry.raw is None
+
+        # 3. Raw string / arbitrary object fallback
+        raw_entry = LogEntry.from_object("plain message")
+        assert raw_entry.level == "INFO"
+        assert raw_entry.message == "plain message"
+        assert raw_entry.origin == ""
+        assert raw_entry.raw == "plain message"
+        assert len(raw_entry.timestamp) == 23
 
 
 class TestLogTableModel:
@@ -283,6 +348,19 @@ class TestLogTableModel:
             "A\nB\n... [+2 more lines — double-click to expand]"
         )
         assert LogTableModel.format_preview("A\nB", max_lines=2) == "A\nB"
+        assert LogTableModel.format_preview("Single", max_lines=2) == "Single"
+
+    def test_table_model_boundary_noops(self, table_model):
+        """Empty batches, empty clears, and invalid/child Qt indices are safe."""
+        assert table_model.add_entries([]) == []
+        table_model.clear_entries()
+        assert table_model.data(QModelIndex()) is None
+
+        table_model.add_entry(LogEntry(timestamp="10:00:00", level="INFO", message="A"))
+        valid_idx = table_model.index(0, 0)
+        assert table_model.rowCount(valid_idx) == 0
+        assert table_model.columnCount(valid_idx) == 0
+        assert table_model.data(table_model.createIndex(99, 0)) is None
 
 
 def _find_child_pair(metrics_model: LogMetricsModel, root_row: int, label: str):
@@ -531,6 +609,9 @@ class TestLogFilterModel:
         # Clearing or switching to literal clears regex_error
         filter_model.set_text_filter("[abc", use_regex=False, case_sensitive=False)
         assert filter_model.regex_error is None
+        assert filter_model.rowCount() == 1
+        # Repeating identical filter settings is a safe no-op
+        filter_model.set_text_filter("[abc", use_regex=False, case_sensitive=False)
         assert filter_model.rowCount() == 1
 
     def test_combined_level_and_text_filter(self, filter_model):
@@ -892,6 +973,9 @@ class TestLogColors:
         dark_info = resolver.resolve("INFO")
         assert "INFO" in resolver._cache
         assert resolver.resolve("INFO") is dark_info
+        # Lowercase and alias names resolve to the same built-in color
+        assert resolver.resolve("info") == dark_info
+        assert resolver.resolve("warn") == resolver.resolve("WARNING")
 
         # Same dark_mode is a no-op (keeps cache, no signal)
         resolver.set_dark_mode(True)
@@ -911,6 +995,7 @@ class TestLogColors:
         assert changed_count == 2
         assert resolver.custom_level_names == frozenset({"AUDIT"})
         assert resolver.resolve("INFO") == QColor("#112233")
+        assert resolver.resolve("info") == QColor("#112233")
         assert resolver.resolve("AUDIT") == QColor("#778899")
 
         # reset_colors clears overrides & cache and emits; second reset is a no-op

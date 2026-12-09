@@ -33,8 +33,9 @@ Requires **Python 3.11+** and **PySide6 6.6+**.
 ### Unified Input Pipeline
 
 - **Standard Python `logging` (`QtLogHandler`)**: Thread-safe `logging.Handler`
-  that forwards `LogRecord` objects (including formatted exception tracebacks)
-  into the Qt event loop with re-entrancy protection.
+  accepting an optional `level` and honoring `setFormatter()` (message and
+  `datefmt`), forwarding `LogRecord` objects (including tracebacks and
+  `stack_info`) into the Qt event loop with re-entrancy protection.
 - **Loguru Integration (`QtLoguruSink`)**: Callable sink for
   `loguru.logger.add(...)` supporting custom levels, origins, and exception
   tracebacks with zero hard runtime dependency on `loguru`.
@@ -48,11 +49,12 @@ Requires **Python 3.11+** and **PySide6 6.6+**.
 
 ### High-Throughput Architecture & Memory Safety
 
-- **Virtual `LogTableModel` (`QAbstractTableModel`)**: Stores slotted
+- **Virtual `LogTableModel` (`QAbstractTableModel`)**: Stores immutable, slotted
   `LogEntry` dataclasses in a bounded ring buffer (`max_entries`, default
   `10,000`) with DPI-aware fixed row heights and lazy cell evaluation.
 - **60 FPS UI Coalescing & Debounced Search**: Batches high-frequency live logs
-  into `16 ms` UI flushes and debounces regex filtering (`150 ms`).
+  into `16 ms` UI flushes and debounces text/regex filtering (`150 ms`) with a
+  plain-substring fast path when regex mode is off.
 - **Zero Frame-Reference Leaks**: Formats exception tracebacks at ingestion time
   and drops raw traceback frame references so local variables in worker threads
   are garbage-collected promptly.
@@ -62,19 +64,25 @@ Requires **Python 3.11+** and **PySide6 6.6+**.
 - **Sidebar Level & Origin Tree (`LogMetricsModel`)**: Real-time counters and
   tri-state checkboxes to filter by severity (`TOTAL` -> `TRACE`...`CRITICAL` +
   custom levels) and logger/module origin (`ORIGINS` -> per-module checkboxes).
-- **Adaptive Light/Dark & Custom Colors (`LogColors`)**: Automatically selects
-  high-contrast light (Catppuccin Latte) or dark (Catppuccin Mocha) severity
-  colors from the active Qt palette, or lets host applications push custom
-  colors and custom levels (`extra`) via `LogViewerWidget(colors=...)` or the
-  `viewer.set_colors(...)` Qt slot.
-- **Inline Row Expansion**: Double-click any multi-line traceback or long log to
-  expand full wrapped text, with `O(k)` row-height synchronization across
-  filtering, eviction, and column resizing.
+- **Adaptive Light/Dark & Custom Colors (`LogColors`, `ColorResolver`)**:
+  Automatically selects high-contrast light (Catppuccin Latte) or dark
+  (Catppuccin Mocha) severity colors from the active Qt palette, or lets host
+  applications push custom colors and custom levels (`extra`) via
+  `LogViewerConfig(colors=...)` or the `viewer.set_colors(...)` Qt slot.
+- **Keyboard-First Filtering (`Ctrl+F` / `Esc`)**: Inline case-sensitive (`Aa`)
+  and regex (`.*`) toggles inside the filter input with red-border / status-bar
+  error feedback on invalid regexes. In minimal/hidden-toolbar mode
+  (`show_toolbar=False`), `Ctrl+F` pops open the toolbar on demand and `Esc`
+  clears the filter and hides it again.
+- **Inline Row Expansion & Smooth Scrolling**: Double-click any multi-line
+  traceback or long log to expand full wrapped text with `ScrollPerPixel`
+  vertical scrolling and `O(k)` row-height synchronization across filtering,
+  eviction, and column resizing.
 - **Smart Auto-Scroll**: Pauses `Auto-scroll` when you scroll up to inspect
   older entries and resumes when you scroll back to the bottom.
 - **Export & Clipboard**: Right-click context menu and widget-scoped `Ctrl+C` /
-  `Ctrl+O` shortcuts to copy messages/rows in log order or export selected rows
-  to `.log`, `.txt`, `.jsonl`, or `.csv` via `LogExporter`.
+  `Ctrl+O` / `Ctrl+F` shortcuts to copy messages/rows in log order or export
+  selected/visible rows to `.log`, `.txt`, `.jsonl`, or `.csv` via `LogExporter`.
 
 ---
 
@@ -109,7 +117,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QDockWidget, QMainWindow
 
-from logslate import LogColors, LogViewerWidget, QtLogHandler
+from logslate import LogColors, LogViewerConfig, LogViewerWidget, QtLogHandler
 
 
 class WorkbenchWindow(QMainWindow):
@@ -118,9 +126,10 @@ class WorkbenchWindow(QMainWindow):
 
         # 1. Create and configure the embedded LogViewerWidget
         self.log_viewer = LogViewerWidget(
-            max_entries=25_000,
-            show_open_button=False,  # Hide file open button in embedded mode
-            colors=LogColors(error="#dc2626"),
+            config=LogViewerConfig.embedded(
+                max_entries=25_000,
+                colors=LogColors(error="#dc2626"),
+            )
         )
 
         # 2. Place inside a bottom QDockWidget
@@ -149,11 +158,13 @@ class WorkbenchWindow(QMainWindow):
 ### Customizing Severity Colors, Custom Levels & File Regex Patterns
 
 ```python
-from logslate import LogColors, LogParser, LogViewerWidget
+from logslate import LogColors, LogParser, LogViewerConfig, LogViewerWidget
 
 # Configure partial overrides and custom levels (works for live logs and file parsing)
 viewer = LogViewerWidget(
-    colors=LogColors(error="#dc2626", extra={"AUDIT": "#7c3aed"}),
+    config=LogViewerConfig(
+        colors=LogColors(error="#dc2626", extra={"AUDIT": "#7c3aed"}),
+    )
 )
 
 # Push a preset or custom mapping at runtime (also works as a Qt @Slot)
@@ -176,10 +187,11 @@ viewer.load_log_file("app.log", parser=parser)
 
 | Category | Members |
 | --- | --- |
-| **Constructor options** | `parent`, `max_entries=10_000`, `show_open_button=True`, `show_clear_button=True`, `show_sidebar=True`, `show_toolbar=True`, `show_statusbar=True`, `colors=None` |
+| **Constructor & config** | `LogViewerWidget(parent=None, *, config: LogViewerConfig \| None = None)`; `LogViewerConfig(max_entries=10_000, show_open_button=True, show_clear_button=True, show_sidebar=True, show_toolbar=True, show_statusbar=True, colors=None)` + presets `LogViewerConfig.embedded(...)`, `LogViewerConfig.minimal(...)` |
 | **Signals** | `log_received(object)`, `alert_logged(object)`, `file_load_started(str)`, `file_load_completed(int)`, `file_load_error(str)` |
-| **Key methods / slots** | `handle_log(record)`, `load_log_file(path)`, `add_marker(label)`, `clear_table()`, `set_colors(colors)`, `reset_colors()`, `get_metrics_summary()`, `shutdown()` |
+| **Key methods / slots** | `handle_log(record)`, `load_log_file(path, *, clear_existing=False, parser=None)`, `export_logs(path, *, visible_only=True)`, `filter_text(text, *, use_regex=False, case_sensitive=False)`, `add_marker(label)`, `clear_table()`, `set_colors(colors)`, `reset_colors()`, `get_metrics_summary()`, `shutdown()` |
 | **Visibility slots** | `set_open_button_visible(bool)`, `set_clear_button_visible(bool)`, `set_sidebar_visible(bool)`, `set_toolbar_visible(bool)`, `set_statusbar_visible(bool)`, `set_auto_scroll(bool)` |
+| **Properties & models** | `toolbar`, `status_bar`, `table_model`, `metrics_model`, `filter_model`, `log_table`, `level_tree` |
 
 ---
 

@@ -465,36 +465,32 @@ class TestLogViewerWidget:
             viewer.handle_log(entry)
         viewer.flush_pending_logs()
 
-        default_h = viewer._default_row_height
-        error_entry_id = id(entries[2])
-        # Expand row 2 (the multi-line ERROR entry)
-        viewer._row_heights.toggle_expansion(viewer.filter_model.index(2, 0))
+        default_h = viewer.log_table.verticalHeader().defaultSectionSize()
+        # Expand row 2 (the multi-line ERROR entry) via table double-click
+        viewer.log_table.doubleClicked.emit(viewer.filter_model.index(2, 0))
         expanded_h = viewer.log_table.rowHeight(2)
         assert expanded_h > default_h
-        assert viewer._row_heights._sized_proxy_rows == {2: error_entry_id}
+        assert viewer.table_model.expanded_rows == frozenset({2})
 
         # Filter to ERROR -> expanded entry moves from visual row 2 to visual row 0
         viewer.filter_model.set_allowed_levels({"ERROR"})
         assert viewer.filter_model.rowCount() == 1
         assert viewer.log_table.rowHeight(0) > default_h
-        assert viewer._row_heights._sized_proxy_rows == {0: error_entry_id}
 
         # Filter to INFO -> ERROR is hidden; all visible rows must be default height
         viewer.filter_model.set_allowed_levels({"INFO"})
         assert viewer.filter_model.rowCount() == 3
         for row in range(3):
             assert viewer.log_table.rowHeight(row) == default_h
-        assert viewer._row_heights._sized_proxy_rows == {}
 
         # Clear filter -> row 2 is expanded again and row 0 stays default height
         viewer.filter_model.set_allowed_levels(None)
         assert viewer.log_table.rowHeight(0) == default_h
         assert viewer.log_table.rowHeight(2) > default_h
-        assert viewer._row_heights._sized_proxy_rows == {2: error_entry_id}
 
-        # Clear table resets tracking
+        # Clear table resets expanded tracking
         viewer.clear_table()
-        assert viewer._row_heights._sized_proxy_rows == {}
+        assert viewer.table_model.expanded_rows == frozenset()
 
     def test_expanded_row_height_resyncs_on_eviction(self, qtbot):
         """Ring-buffer eviction shifts tall row height to the entry's new row."""
@@ -507,13 +503,10 @@ class TestLogViewerWidget:
             widget.handle_log(LogEntry(timestamp="10:00:00", level="INFO", message=msg))
         widget.flush_pending_logs()
 
-        default_h = widget._default_row_height
-        expanded_entry = widget.table_model.get_entry(5)
-        assert expanded_entry is not None
-        expanded_entry_id = id(expanded_entry)
-        widget._row_heights.toggle_expansion(widget.filter_model.index(5, 0))
+        default_h = widget.log_table.verticalHeader().defaultSectionSize()
+        widget.log_table.doubleClicked.emit(widget.filter_model.index(5, 0))
         assert widget.log_table.rowHeight(5) > default_h
-        assert widget._row_heights._sized_proxy_rows == {5: expanded_entry_id}
+        assert widget.table_model.expanded_rows == frozenset({5})
 
         # Push 2 more entries -> evicts rows 0..1, shifting row 5 to row 3
         for i in range(2):
@@ -522,7 +515,7 @@ class TestLogViewerWidget:
             )
         widget.flush_pending_logs()
 
-        assert widget._row_heights._sized_proxy_rows == {3: expanded_entry_id}
+        assert widget.table_model.expanded_rows == frozenset({3})
         assert widget.log_table.rowHeight(3) > default_h
         assert widget.log_table.rowHeight(5) == default_h
 
@@ -1034,6 +1027,12 @@ class TestLogViewerConfig:
         assert pinned.toolbar._filter_edit.text() == ""
         assert pinned.toolbar.isHidden() is False
 
+        # Typing and pressing Esc before the 150ms debounce fires still clears input
+        pinned.toolbar._filter_edit.setText("pre-debounce")
+        assert pinned.toolbar.filter_text == "pre-debounce"
+        pinned.toolbar.close_requested.emit()
+        assert pinned.toolbar.filter_text == ""
+
         # 2. Unpinned toolbar (show_toolbar=False) pops open on Ctrl+F and hides on Esc
         minimal = LogViewerWidget(config=LogViewerConfig.minimal())
         qtbot.addWidget(minimal)
@@ -1084,3 +1083,185 @@ class TestLogViewerConfig:
         assert viewer.filter_model.rowCount() == 2
         assert viewer.toolbar._filter_edit.styleSheet() == ""
         assert viewer.status_bar.filter_summary == "Level Filter: All"
+
+    def test_context_menu_actions_empty_vs_selected(
+        self, viewer, sample_entries, monkeypatch
+    ):
+        """Context menu enables selection/export actions appropriately."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMenu
+
+        from logslate.ui import viewer as viewer_mod
+
+        captured_actions: list[dict[str, bool]] = []
+
+        class _FakeMenu(QMenu):
+            def exec(self, *args, **kwargs):
+                captured_actions.append(
+                    {
+                        a.text(): a.isEnabled()
+                        for a in self.actions()
+                        if not a.isSeparator()
+                    }
+                )
+                return None
+
+        monkeypatch.setattr(viewer_mod, "QMenu", _FakeMenu)
+
+        # Empty table -> copy and both export actions disabled
+        viewer._create_context_menu(QPoint(5, 5))
+        assert captured_actions[-1]["Copy Message(s)"] is False
+        assert captured_actions[-1]["Copy Full Row(s)"] is False
+        assert captured_actions[-1]["Export Selected Row(s)..."] is False
+        assert captured_actions[-1]["Export All Visible..."] is False
+        assert captured_actions[-1]["Insert Marker"] is True
+
+        # Populated table with row selected -> all copy/export actions enabled
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+        viewer.log_table.selectRow(0)
+
+        viewer._create_context_menu(QPoint(5, 5))
+        assert captured_actions[-1]["Copy Message(s)"] is True
+        assert captured_actions[-1]["Copy Full Row(s)"] is True
+        assert captured_actions[-1]["Export Selected Row(s)..."] is True
+        assert captured_actions[-1]["Export All Visible..."] is True
+
+    def test_open_file_dialog_and_export_visible_and_errors(
+        self, viewer, sample_entries, tmp_path, monkeypatch
+    ):
+        """Cover _on_open_file_clicked, _export_visible_rows, OSError, and modals."""
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        from logslate.exporter import LogExporter
+
+        warnings_shown: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "warning",
+            lambda _parent, title, msg: warnings_shown.append((title, msg)),
+        )
+
+        # 1. Empty-selection copy/export and empty-batch ingest are safe no-ops
+        clipboard = QGuiApplication.clipboard()
+        clipboard.setText("sentinel")
+        viewer._copy_selected_messages()
+        viewer._copy_selected_rows()
+        assert clipboard.text() == "sentinel"
+        viewer._ingest_batch([])
+
+        dialog_calls: list[str] = []
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *args, **kwargs: (dialog_calls.append("save") or "", ""),
+        )
+        viewer._export_selected_rows()
+        viewer._export_visible_rows()
+        assert dialog_calls == []
+
+        # 2. _on_open_file_clicked: cancelled dialog is a no-op; selected path loads
+        loaded_paths: list[str] = []
+        monkeypatch.setattr(
+            viewer, "load_log_file", lambda p, **_kw: loaded_paths.append(str(p))
+        )
+        monkeypatch.setattr(
+            QFileDialog, "getOpenFileName", lambda *args, **kwargs: ("", "")
+        )
+        viewer._on_open_file_clicked()
+        assert loaded_paths == []
+
+        sample_file = tmp_path / "demo.log"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            lambda *args, **kwargs: (str(sample_file), "Log Files"),
+        )
+        viewer._on_open_file_clicked()
+        assert loaded_paths == [str(sample_file)]
+
+        # 3. _export_visible_rows writes visible entries; cancelled save is no-op
+        for entry in sample_entries:
+            viewer.handle_log(entry)
+        viewer.flush_pending_logs()
+
+        viewer._export_visible_rows()
+        assert len(dialog_calls) == 1
+
+        out_path = tmp_path / "visible.log"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *args, **kwargs: (str(out_path), "Log Files"),
+        )
+        viewer._export_visible_rows()
+        assert out_path.exists()
+        assert "Exported 5 log(s)" in viewer.status_bar.message
+
+        # 4. Export OSError updates status bar and shows warning only when visible
+        def _raise_oserror(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(LogExporter, "export", _raise_oserror)
+        viewer.hide()
+        viewer._export_visible_rows()
+        assert "Failed to export logs: disk full" in viewer.status_bar.message
+        assert warnings_shown == []
+
+        viewer.show()
+        viewer._export_visible_rows()
+        assert len(warnings_shown) == 1
+        assert warnings_shown[0][0] == "Export Error"
+
+        # 5. Async file read error re-enables Open, emits signal, and respects modal
+        read_errors: list[str] = []
+        viewer.file_load_error.connect(read_errors.append)
+        viewer._on_file_read_error("Permission denied")
+        assert read_errors == ["Permission denied"]
+        assert "Permission denied" in viewer.status_bar.message
+        assert len(warnings_shown) == 2
+        assert warnings_shown[1] == ("Log File Read Error", "Permission denied")
+
+    def test_multithreaded_burst_logging_during_shutdown(self, qtbot):
+        """Concurrent worker threads emitting logs during shutdown do not crash."""
+        import logging
+        import threading
+
+        from logslate import QtLogHandler
+
+        widget = LogViewerWidget()
+        qtbot.addWidget(widget)
+
+        handler = QtLogHandler(widget.log_received)
+        logger = logging.getLogger("test_burst_shutdown_logger")
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        logger.addHandler(handler)
+
+        stop_event = threading.Event()
+        errors: list[Exception] = []
+
+        def _burst(worker_id: int) -> None:
+            try:
+                for i in range(150):
+                    if stop_event.is_set():
+                        break
+                    logger.info("worker=%d msg=%d", worker_id, i)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_burst, args=(w,)) for w in range(3)]
+        try:
+            for t in threads:
+                t.start()
+            # Shut down mid-burst while background threads are still emitting
+            widget.shutdown()
+            stop_event.set()
+            for t in threads:
+                t.join(timeout=3.0)
+        finally:
+            logger.removeHandler(handler)
+
+        assert errors == []
+        assert all(not t.is_alive() for t in threads)
