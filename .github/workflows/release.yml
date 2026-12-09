@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Verify Distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify tag matches pyproject.toml version
+        if: github.ref_type == 'tag'
+        run: |
+          uv run --no-project python -c '
+          import os, sys, tomllib
+          with open("pyproject.toml", "rb") as f:
+              pkg_version = tomllib.load(f)["project"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if pkg_version != tag:
+              sys.exit(
+                  f"Tag {tag!r} does not match pyproject.toml version {pkg_version!r}"
+              )
+          print(f"Verified tag matches pyproject.toml version: {pkg_version}")
+          '
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Install Linux headless Qt libraries for smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 \
+            libgl1 \
+            libxkbcommon0 \
+            libdbus-1-3 \
+            libfontconfig1
+
+      - name: Smoke-test built wheel
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv run --isolated --no-project --with dist/*.whl python -c "
+          from importlib.resources import files
+          from PySide6.QtWidgets import QApplication, QLineEdit
+          import logslate
+
+          icons = files('logslate.resources.icons')
+          for name in ('case-sensitive.svg', 'regex.svg', 'LICENSE'):
+              assert icons.joinpath(name).is_file(), f'Missing bundled resource: {name}'
+
+          app = QApplication([])
+          viewer = logslate.LogViewerWidget()
+          viewer.handle_log('hello from wheel smoke test')
+          viewer.flush_pending_logs()
+          assert viewer.table_model.rowCount() == 1
+          line_edit = viewer.toolbar.findChild(QLineEdit)
+          assert line_edit is not None
+          actions = line_edit.actions()
+          assert len(actions) == 2 and all(not a.icon().isNull() for a in actions)
+          viewer.shutdown()
+          print('Smoke test passed:', logslate.__version__)
+          "
+          uv run --isolated --no-project --with dist/*.whl logslate --version
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  github-release:
+    name: Create / Update GitHub Release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish GitHub Release with wheel and sdist
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish package to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
