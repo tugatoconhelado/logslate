@@ -1068,8 +1068,8 @@ class TestLogViewerConfig:
         viewer.filter_text("Token", use_regex=False, case_sensitive=True)
         assert viewer.filter_model.rowCount() == 1
         assert viewer.toolbar._filter_edit.text() == "Token"
-        assert viewer.toolbar._regex_btn.isChecked() is False
-        assert viewer.toolbar._case_btn.isChecked() is True
+        assert viewer.toolbar._regex_action.isChecked() is False
+        assert viewer.toolbar._case_action.isChecked() is True
         assert viewer.toolbar._filter_edit.styleSheet() == ""
 
         # Invalid regex shows error border/tooltip and falls back to literal match

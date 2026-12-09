@@ -2,15 +2,35 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QKeySequence, QShortcut
+import functools
+import importlib.resources
+
+from PySide6.QtCore import (
+    QByteArray,
+    QEvent,
+    QRectF,
+    QSignalBlocker,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import (
+    QAction,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QShortcut,
+)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QToolButton,
     QWidget,
 )
 
@@ -19,6 +39,40 @@ __all__ = ["LogToolbar"]
 
 _DEFAULT_FILTER_TOOLTIP = "Type text to filter rows in real time (toggle .* for regex)."
 _REGEX_ERROR_STYLE = "QLineEdit { border: 1px solid #ef4444; border-radius: 2px; }"
+
+
+@functools.lru_cache(maxsize=8)
+def _load_svg(filename: str) -> str:
+    """Load an SVG icon template from ``logslate/resources/icons``."""
+    return (
+        importlib.resources.files("logslate")
+        .joinpath("resources", "icons", filename)
+        .read_text(encoding="utf-8")
+    )
+
+
+def _render_toggle_icon(filename: str, palette: QPalette, *, checked: bool) -> QIcon:
+    """Render a HiDPI toggle ``QIcon`` tinted from ``palette``."""
+    size = 18
+    dpr = 2.0
+    px = int(size * dpr)
+    pixmap = QPixmap(px, px)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(dpr)
+
+    stroke_role = (
+        QPalette.ColorRole.Highlight if checked else QPalette.ColorRole.PlaceholderText
+    )
+    tinted_svg = _load_svg(filename).replace(
+        "currentColor", palette.color(stroke_role).name()
+    )
+    renderer = QSvgRenderer(QByteArray(tinted_svg.encode("utf-8")))
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(2.0, 2.0, size - 4.0, size - 4.0))
+    painter.end()
+    return QIcon(pixmap)
 
 
 class LogToolbar(QWidget):
@@ -84,20 +138,23 @@ class LogToolbar(QWidget):
         self._filter_edit = QLineEdit(self)
         self._filter_edit.setPlaceholderText("Type to filter log entries.")
         self._filter_edit.setToolTip(_DEFAULT_FILTER_TOOLTIP)
-        self._filter_edit.setClearButtonEnabled(True)
         self._filter_layout.addWidget(self._filter_edit)
 
-        self._case_btn = QToolButton(self)
-        self._case_btn.setText("Aa")
-        self._case_btn.setCheckable(True)
-        self._case_btn.setToolTip("Match Case")
-        self._filter_layout.addWidget(self._case_btn)
+        self._regex_action = QAction("Use Regular Expression", self)
+        self._regex_action.setCheckable(True)
+        self._regex_action.setToolTip("Use Regular Expression (.*)")
+        self._filter_edit.addAction(
+            self._regex_action, QLineEdit.ActionPosition.TrailingPosition
+        )
 
-        self._regex_btn = QToolButton(self)
-        self._regex_btn.setText(".*")
-        self._regex_btn.setCheckable(True)
-        self._regex_btn.setToolTip("Use Regular Expression")
-        self._filter_layout.addWidget(self._regex_btn)
+        self._case_action = QAction("Match Case", self)
+        self._case_action.setCheckable(True)
+        self._case_action.setToolTip("Match Case (Aa)")
+        self._filter_edit.addAction(
+            self._case_action, QLineEdit.ActionPosition.TrailingPosition
+        )
+
+        self._refresh_toggle_icons()
 
         self._layout.addLayout(self._filter_layout, stretch=1)
 
@@ -132,8 +189,8 @@ class LogToolbar(QWidget):
         self._open_btn.clicked.connect(self.open_requested)
         self._clear_btn.clicked.connect(self.clear_requested)
         self._autoscroll_check.toggled.connect(self.auto_scroll_toggled)
-        self._case_btn.toggled.connect(self._on_filter_option_toggled)
-        self._regex_btn.toggled.connect(self._on_filter_option_toggled)
+        self._case_action.toggled.connect(self._on_filter_option_toggled)
+        self._regex_action.toggled.connect(self._on_filter_option_toggled)
         self._esc_shortcut.activated.connect(self.close_requested)
 
     # =========================================================================
@@ -160,8 +217,8 @@ class LogToolbar(QWidget):
         self._filter_timer.stop()
         self.filter_changed.emit(
             self._filter_edit.text(),
-            self._regex_btn.isChecked(),
-            self._case_btn.isChecked(),
+            self._regex_action.isChecked(),
+            self._case_action.isChecked(),
         )
 
     @Slot()
@@ -252,11 +309,12 @@ class LogToolbar(QWidget):
         with QSignalBlocker(self._filter_edit):
             self._filter_edit.setText(text)
         if use_regex is not None:
-            with QSignalBlocker(self._regex_btn):
-                self._regex_btn.setChecked(use_regex)
+            with QSignalBlocker(self._regex_action):
+                self._regex_action.setChecked(use_regex)
         if case_sensitive is not None:
-            with QSignalBlocker(self._case_btn):
-                self._case_btn.setChecked(case_sensitive)
+            with QSignalBlocker(self._case_action):
+                self._case_action.setChecked(case_sensitive)
+        self._refresh_toggle_icons()
 
     @Slot(object)
     def set_regex_error(self, error: str | None) -> None:
@@ -287,4 +345,28 @@ class LogToolbar(QWidget):
     @Slot(bool)
     def _on_filter_option_toggled(self, _checked: bool) -> None:
         """Apply the filter immediately when Aa or .* is toggled."""
+        self._refresh_toggle_icons()
         self.apply_filter_now()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """Re-render inline toggle icons when the widget palette changes."""
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        ):
+            self._refresh_toggle_icons()
+
+    def _refresh_toggle_icons(self) -> None:
+        """Update inline toggle action icons from current state and palette."""
+        palette = self.palette()
+        self._case_action.setIcon(
+            _render_toggle_icon(
+                "case-sensitive.svg", palette, checked=self._case_action.isChecked()
+            )
+        )
+        self._regex_action.setIcon(
+            _render_toggle_icon(
+                "regex.svg", palette, checked=self._regex_action.isChecked()
+            )
+        )
