@@ -1072,13 +1072,15 @@ class TestLogViewerConfig:
         assert viewer.toolbar._case_action.isChecked() is True
         assert viewer.toolbar._filter_edit.styleSheet() == ""
 
-        # Invalid regex shows error border/tooltip and falls back to literal match
+        # Invalid regex shows error border/tooltip and status bar notice
         viewer.filter_text("[ABC", use_regex=True, case_sensitive=True)
         assert viewer.filter_model.rowCount() == 1
         assert "#ef4444" in viewer.toolbar._filter_edit.styleSheet()
         assert "Invalid regex" in viewer.toolbar._filter_edit.toolTip()
+        assert "Invalid regex:" in viewer.status_bar.filter_summary
 
-        # Clearing resets error styling and restores all rows
+        # Clearing resets error styling, status bar notice, and restores all rows
         viewer.filter_text("")
         assert viewer.filter_model.rowCount() == 2
         assert viewer.toolbar._filter_edit.styleSheet() == ""
+        assert viewer.status_bar.filter_summary == "Level Filter: All"

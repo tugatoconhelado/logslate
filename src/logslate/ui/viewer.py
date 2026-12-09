@@ -971,6 +971,7 @@ class LogViewerWidget(QWidget):
             allowed_levels=self.filter_model.allowed_levels,
             allowed_origins=self.filter_model.allowed_origins,
             text_filter=self.filter_model.text_filter,
+            regex_error=self.filter_model.regex_error,
         )
 
     # -------------------------------------------------------------------------
