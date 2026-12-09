@@ -483,6 +483,56 @@ class TestLogFilterModel:
         assert filter_model._compiled_regex is not None
         assert filter_model.rowCount() == 2
 
+    def test_case_sensitive_and_regex_error_reporting(self, table_model, filter_model):
+        """case_sensitive works in literal/regex modes and regex_error tracks errors."""
+        table_model.add_entry(
+            LogEntry(
+                timestamp="2024-06-01 10:00:05",
+                level="INFO",
+                origin="AuthSvc",
+                message="Token Refresh [ABC",
+            )
+        )
+        assert filter_model.case_sensitive is False
+        assert filter_model.regex_error is None
+
+        # Case-sensitive literal mode
+        filter_model.set_text_filter("Token", use_regex=False, case_sensitive=True)
+        assert filter_model.use_regex is False
+        assert filter_model.case_sensitive is True
+        assert filter_model.regex_error is None
+        assert filter_model.rowCount() == 1
+
+        filter_model.set_text_filter("token", use_regex=False, case_sensitive=True)
+        assert filter_model.rowCount() == 0
+
+        # Case-sensitive regex mode
+        filter_model.set_text_filter(
+            r"Auth[A-Z]vc", use_regex=True, case_sensitive=True
+        )
+        assert filter_model.use_regex is True
+        assert filter_model.regex_error is None
+        assert filter_model.rowCount() == 1
+
+        filter_model.set_text_filter(
+            r"auth[A-Z]vc", use_regex=True, case_sensitive=True
+        )
+        assert filter_model.rowCount() == 0
+
+        # Invalid regex records regex_error and respects case_sensitive on fallback
+        filter_model.set_text_filter("[ABC", use_regex=True, case_sensitive=True)
+        assert filter_model.regex_error is not None
+        assert filter_model.rowCount() == 1
+
+        filter_model.set_text_filter("[abc", use_regex=True, case_sensitive=True)
+        assert filter_model.regex_error is not None
+        assert filter_model.rowCount() == 0
+
+        # Clearing or switching to literal clears regex_error
+        filter_model.set_text_filter("[abc", use_regex=False, case_sensitive=False)
+        assert filter_model.regex_error is None
+        assert filter_model.rowCount() == 1
+
     def test_combined_level_and_text_filter(self, filter_model):
         """Test that level filter and text filter work together (AND logic)."""
         # Both rows 0 and 4 have level="INFO", but only row 4 mentions "Database"

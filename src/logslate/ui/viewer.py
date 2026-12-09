@@ -161,6 +161,7 @@ class LogViewerWidget(QWidget):
 
         cfg: LogViewerConfig = config if config else LogViewerConfig()
         self._auto_scroll: bool = True
+        self._toolbar_pinned: bool = cfg.show_toolbar
         self._updating_view: bool = False
         self._quit_hook_connected: bool = False
         self._pending_logs: list[LogEntry] = []
@@ -303,7 +304,8 @@ class LogViewerWidget(QWidget):
 
         self.log_table.doubleClicked.connect(self._row_heights.toggle_expansion)
 
-        self._toolbar.filter_changed.connect(self.filter_text)
+        self._toolbar.filter_changed.connect(self._on_toolbar_filter_changed)
+        self._toolbar.close_requested.connect(self._on_toolbar_close_requested)
         self._toolbar.open_requested.connect(self._on_open_file_clicked)
         self._toolbar.clear_requested.connect(self.clear_table)
         self._toolbar.auto_scroll_toggled.connect(self.set_auto_scroll)
@@ -317,10 +319,11 @@ class LogViewerWidget(QWidget):
 
     def _setup_shortcuts(self) -> None:
         """
-        Configure widget-scoped keyboard shortcuts for open and copy actions.
+        Configure widget-scoped keyboard shortcuts for open, copy, and find.
 
-        Both shortcuts use ``WidgetWithChildrenShortcut`` context so embedded
-        viewers do not collide with host window shortcuts such as ``Ctrl+O``.
+        All shortcuts use ``WidgetWithChildrenShortcut`` context so embedded
+        viewers do not collide with host window shortcuts such as ``Ctrl+O``
+        or ``Ctrl+F``.
         """
         self._open_file_shortcut = QShortcut(
             QKeySequence.StandardKey.Open,
@@ -335,6 +338,12 @@ class LogViewerWidget(QWidget):
             context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
         )
         self._copy_msg_shortcut.activated.connect(self._copy_selected_messages)
+        self._find_shortcut = QShortcut(
+            QKeySequence.StandardKey.Find,
+            self,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+        )
+        self._find_shortcut.activated.connect(self._toolbar.open_and_focus)
 
     @Slot()
     def _on_open_shortcut_activated(self) -> None:
@@ -374,6 +383,7 @@ class LogViewerWidget(QWidget):
     @Slot(bool)
     def set_toolbar_visible(self, visible: bool) -> None:
         """Show or hide the entire top filter/action toolbar."""
+        self._toolbar_pinned = visible
         self._toolbar.setVisible(visible)
 
     @Slot(bool)
@@ -564,10 +574,52 @@ class LogViewerWidget(QWidget):
     # Filter
     # =========================================================================
 
-    @Slot(str)
-    def filter_text(self, text: str) -> None:
-        """Filter the log table based on the provided text or regex pattern."""
-        self.filter_model.set_text_filter(text, use_regex=True)
+    @Slot(str, bool, bool)
+    def _on_toolbar_filter_changed(
+        self, text: str, use_regex: bool, case_sensitive: bool
+    ) -> None:
+        """Apply filter updates emitted from ``LogToolbar``."""
+        self.filter_text(text, use_regex=use_regex, case_sensitive=case_sensitive)
+
+    @Slot()
+    def _on_toolbar_close_requested(self) -> None:
+        """Clear filter on Esc, return focus to table, and re-hide if unpinned."""
+        if self.filter_model.text_filter or self._toolbar.filter_text:
+            self.filter_text(
+                "",
+                use_regex=self.filter_model.use_regex,
+                case_sensitive=self.filter_model.case_sensitive,
+            )
+        if not self._toolbar_pinned:
+            self._toolbar.hide()
+        self.log_table.setFocus()
+
+    def filter_text(
+        self,
+        text: str,
+        *,
+        use_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> None:
+        """
+        Filter the log table by text or regex and synchronize toolbar feedback.
+
+        Parameters
+        ----------
+        text : str
+            Search query or regular expression (empty string clears filtering).
+        use_regex : bool, default=False
+            Whether to interpret ``text`` as a regular expression.
+        case_sensitive : bool, default=False
+            Whether matching is case-sensitive.
+        """
+        self.filter_model.set_text_filter(
+            text, use_regex=use_regex, case_sensitive=case_sensitive
+        )
+        self._toolbar.set_filter(
+            text, use_regex=use_regex, case_sensitive=case_sensitive
+        )
+        self._toolbar.set_regex_error(self.filter_model.regex_error)
         self._update_filter_status()
         self._update_status()
 
