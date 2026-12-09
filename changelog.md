@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2026-12-01
+## [0.1.0] - 2026-12-09
 
 ### Added
 - Embeddable `LogViewerWidget` (`QWidget`) configured via immutable `LogViewerConfig` (with `embedded()` and `minimal()` presets), virtual `LogTableModel` ring buffer with frozen `LogEntry` records, 60 FPS batch coalescing, `ScrollPerPixel` inline multi-line expansion with `O(k)` proxy height sync, smart auto-scroll, `LogStatusBar`, and sidebar severity/origin tri-state filtering (`LogMetricsModel`).

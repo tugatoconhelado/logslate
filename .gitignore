@@ -1,9 +1,3 @@
-release_readiness_review.md
-docs/architecture.md
-docs/roadmap.md
-scripts/
-
-AGENTS.md
 # Python & packaging
 __pycache__/
 *.py[oc]
