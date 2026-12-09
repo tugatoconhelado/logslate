@@ -262,6 +262,53 @@ class TestLogStatusBar:
             == "Level Filter: ERROR, WARNING | Origins: 2 selected | Text: 'redis'"
         )
 
+        bar.set_filter_summary(
+            allowed_levels=None,
+            allowed_origins=None,
+            text_filter="[abc",
+            regex_error="unterminated character set",
+        )
+        assert (
+            bar.filter_summary
+            == "Level Filter: All | Invalid regex: unterminated character set"
+        )
+
+    def test_long_filter_and_error_text_are_truncated_with_tooltip(self, qtbot):
+        """Long text_filter/regex_error are truncated and status label ignores width."""
+        from PySide6.QtWidgets import QSizePolicy
+
+        bar = LogStatusBar()
+        qtbot.addWidget(bar)
+
+        assert (
+            bar._status_lbl.sizePolicy().horizontalPolicy()
+            == QSizePolicy.Policy.Ignored
+        )
+
+        long_query = "a" * 100
+        bar.set_filter_summary(
+            allowed_levels=None, allowed_origins=None, text_filter=long_query
+        )
+        assert "..." in bar.filter_summary
+        assert len(bar.filter_summary) < 100
+        assert long_query in bar._filter_status_lbl.toolTip()
+
+        long_err = "redefinition of group name " + "x" * 100
+        bar.set_filter_summary(
+            allowed_levels=None,
+            allowed_origins=None,
+            text_filter="(?P<x>a)",
+            regex_error=long_err,
+        )
+        assert "..." in bar.filter_summary
+        assert len(bar.filter_summary) < 100
+        assert long_err in bar._filter_status_lbl.toolTip()
+
+        bar.set_filter_summary(
+            allowed_levels=None, allowed_origins=None, text_filter="short"
+        )
+        assert bar._filter_status_lbl.toolTip() == ""
+
 
 class TestRowHeightSynchronizer:
     """Isolated unit tests for _RowHeightSynchronizer."""

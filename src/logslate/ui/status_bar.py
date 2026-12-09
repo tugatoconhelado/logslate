@@ -5,9 +5,19 @@ from __future__ import annotations
 from collections.abc import Collection
 
 from PySide6.QtCore import Slot
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 __all__ = ["LogStatusBar"]
+
+
+_MAX_SUMMARY_VALUE_LEN = 60
+
+
+def _truncate(text: str, limit: int = _MAX_SUMMARY_VALUE_LEN) -> tuple[str, bool]:
+    """Truncate ``text`` with ``...`` when it exceeds ``limit`` characters."""
+    if len(text) <= limit:
+        return text, False
+    return f"{text[: limit - 3]}...", True
 
 
 class LogStatusBar(QWidget):
@@ -33,6 +43,9 @@ class LogStatusBar(QWidget):
         self._layout.setContentsMargins(6, 2, 6, 4)
 
         self._status_lbl = QLabel("No logs loaded", self)
+        self._status_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self._filter_status_lbl = QLabel("Level Filter: All", self)
 
         self._layout.addWidget(self._status_lbl, stretch=1)
@@ -84,6 +97,7 @@ class LogStatusBar(QWidget):
         allowed_levels: Collection[str] | None,
         allowed_origins: Collection[str] | None,
         text_filter: str,
+        regex_error: str | None = None,
     ) -> None:
         """
         Update the filter summary label for active level, origin, and text filters.
@@ -113,7 +127,18 @@ class LogStatusBar(QWidget):
             else:
                 parts.append(f"Origins: {len(allowed_origins)} selected")
 
+        truncated = False
+        full_parts = list(parts)
+
         if text_filter:
-            parts.append(f"Text: '{text_filter}'")
+            if regex_error:
+                short_err, truncated = _truncate(regex_error)
+                parts.append(f"Invalid regex: {short_err}")
+                full_parts.append(f"Invalid regex: {regex_error}")
+            else:
+                short_text, truncated = _truncate(text_filter)
+                parts.append(f"Text: '{short_text}'")
+                full_parts.append(f"Text: '{text_filter}'")
 
         self._filter_status_lbl.setText(" | ".join(parts))
+        self._filter_status_lbl.setToolTip(" | ".join(full_parts) if truncated else "")
