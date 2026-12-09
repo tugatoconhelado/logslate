@@ -5,9 +5,7 @@ it as a standalone desktop log inspector via the `logslate` CLI, or embed
 `LogViewerWidget` directly into any PySide6 `QMainWindow`, `QDockWidget`, or
 layout with zero outer margin conflicts.
 
-<!-- Screenshot placeholder: add docs/screenshot.png and uncomment for GitHub + PyPI
 ![LogSlate Screenshot](https://raw.githubusercontent.com/tugatoconhelado/logslate/main/docs/screenshot.png)
--->
 
 ---
 
@@ -106,8 +104,8 @@ python -m logslate --demo
 
 ### Embedding in a Host PySide6 Application
 
-See [examples/embedded_dock.py](examples/embedded_dock.py) and
-[examples/loguru_example.py](examples/loguru_example.py) for complete runnable
+See [examples/embedded_dock.py](https://github.com/tugatoconhelado/logslate/blob/main/examples/embedded_dock.py) and
+[examples/loguru_example.py](https://github.com/tugatoconhelado/logslate/blob/main/examples/loguru_example.py) for complete runnable
 scripts.
 
 ```python
@@ -209,4 +207,4 @@ QT_QPA_PLATFORM=offscreen uv run pytest --cov=logslate
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](https://github.com/tugatoconhelado/logslate/blob/main/LICENSE) for details.
