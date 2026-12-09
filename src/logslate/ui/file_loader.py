@@ -12,7 +12,7 @@ from ..parser import LogParser
 from ..reader import LogFileReaderThread
 from ..types import LogEntry
 
-_orphaned_threads: set[LogFileReaderThread] = set()
+_live_threads: set[LogFileReaderThread] = set()
 
 
 class _FileLoadController(QObject):
@@ -126,16 +126,18 @@ class _FileLoadController(QObject):
 
         thread = LogFileReaderThread(
             path_obj,
+            parent=None,
             chunk_size=self._chunk_size,
-            parent=self,
             parser=parser,
         )
         self._reader_thread = thread
+        _live_threads.add(thread)
 
         thread.chunk_ready.connect(self._on_chunk_ready)
         thread.progress_updated.connect(self._on_thread_progress)
         thread.finished_reading.connect(self._on_thread_finished)
         thread.error_occurred.connect(self._on_thread_error)
+        thread.finished.connect(partial(_live_threads.discard, thread))
         thread.finished.connect(thread.deleteLater)
         thread.start()
 
@@ -161,12 +163,7 @@ class _FileLoadController(QObject):
         try:
             if thread.isRunning():
                 thread.cancel()
-                if not thread.wait(2000):
-                    thread.setParent(None)
-                    _orphaned_threads.add(thread)
-                    thread.finished.connect(partial(_orphaned_threads.discard, thread))
-                    if not thread.isRunning():
-                        _orphaned_threads.discard(thread)
+                thread.wait(2000)
         except RuntimeError:
             pass
 

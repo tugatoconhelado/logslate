@@ -617,10 +617,10 @@ class TestFileLoadController:
         assert controller.is_loading is False
         assert controller._reader_thread is None
 
-    def test_stop_orphans_stalled_thread_on_wait_timeout_and_cleans_up_on_finish(
+    def test_reader_thread_unparented_and_tracked_until_finished(
         self, tmp_path: Path, qtbot, monkeypatch
     ):
-        """If wait(2000) times out, stop() unparents the thread until it finishes."""
+        """Reader thread is unparented and tracked until QThread.finished."""
         log_file = tmp_path / "stalled.log"
         log_file.write_text("2024-06-01 10:00:00 - INFO - Hello\n", encoding="utf-8")
 
@@ -646,14 +646,16 @@ class TestFileLoadController:
         monkeypatch.setattr(thread, "wait", lambda _ms=0: False)
 
         try:
+            assert thread.parent() is None
+            assert thread in file_loader_mod._live_threads
             controller.stop()
             assert controller.is_loading is False
             assert thread.parent() is None
-            assert thread in file_loader_mod._orphaned_threads
+            assert thread in file_loader_mod._live_threads
         finally:
             release.set()
             real_wait(3000)
 
         qtbot.waitUntil(
-            lambda: thread not in file_loader_mod._orphaned_threads, timeout=2000
+            lambda: thread not in file_loader_mod._live_threads, timeout=2000
         )
