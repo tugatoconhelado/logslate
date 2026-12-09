@@ -830,7 +830,7 @@ class TestLogViewerWidget:
         assert viewer._auto_scroll is False
 
         # Filter down to a single row so scrollbar.maximum() drops to 0
-        viewer.filter_text("^Row 0$")
+        viewer.filter_text("^Row 0$", use_regex=True)
         qtbot.waitUntil(lambda: scrollbar.maximum() == 0, timeout=1000)
         viewer._check_smart_auto_scroll(0)
         assert viewer._auto_scroll is False
@@ -1008,3 +1008,77 @@ class TestLogViewerConfig:
             + 16
         )
         assert viewer.log_table.columnWidth(0) == expected_ts_width
+
+    def test_ctrl_f_and_esc_behavior_pinned_and_hidden_toolbar(self, qtbot):
+        """Ctrl+F reveals/focuses toolbar; Esc clears and re-hides if unpinned."""
+        # 1. Pinned toolbar (default show_toolbar=True) stays visible on Esc
+        pinned = LogViewerWidget()
+        qtbot.addWidget(pinned)
+        pinned.show()
+        pinned.handle_log(LogEntry(timestamp="10:00:00", level="INFO", message="Alpha"))
+        pinned.handle_log(LogEntry(timestamp="10:00:01", level="INFO", message="Beta"))
+        pinned.flush_pending_logs()
+
+        assert (
+            pinned._find_shortcut.context()
+            == Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        pinned.filter_text("Alpha")
+        assert pinned.filter_model.rowCount() == 1
+
+        pinned._find_shortcut.activated.emit()
+        assert pinned.toolbar._filter_edit.selectedText() == "Alpha"
+
+        pinned.toolbar.close_requested.emit()
+        assert pinned.filter_model.rowCount() == 2
+        assert pinned.toolbar._filter_edit.text() == ""
+        assert pinned.toolbar.isHidden() is False
+
+        # 2. Unpinned toolbar (show_toolbar=False) pops open on Ctrl+F and hides on Esc
+        minimal = LogViewerWidget(config=LogViewerConfig.minimal())
+        qtbot.addWidget(minimal)
+        minimal.show()
+        minimal.handle_log(
+            LogEntry(timestamp="10:00:00", level="INFO", message="Alpha")
+        )
+        minimal.flush_pending_logs()
+        assert minimal.toolbar.isHidden() is True
+
+        minimal._find_shortcut.activated.emit()
+        assert minimal.toolbar.isHidden() is False
+
+        minimal.filter_text("NoMatch")
+        assert minimal.filter_model.rowCount() == 0
+
+        minimal.toolbar.close_requested.emit()
+        assert minimal.filter_model.rowCount() == 1
+        assert minimal.toolbar._filter_edit.text() == ""
+        assert minimal.toolbar.isHidden() is True
+
+    def test_filter_text_syncs_toolbar_and_regex_error_feedback(self, viewer):
+        """Programmatic filter_text syncs toolbar controls and invalid-regex styling."""
+        viewer.handle_log(
+            LogEntry(timestamp="10:00:00", level="INFO", message="Token [ABC")
+        )
+        viewer.handle_log(
+            LogEntry(timestamp="10:00:01", level="INFO", message="token lower")
+        )
+        viewer.flush_pending_logs()
+
+        viewer.filter_text("Token", use_regex=False, case_sensitive=True)
+        assert viewer.filter_model.rowCount() == 1
+        assert viewer.toolbar._filter_edit.text() == "Token"
+        assert viewer.toolbar._regex_btn.isChecked() is False
+        assert viewer.toolbar._case_btn.isChecked() is True
+        assert viewer.toolbar._filter_edit.styleSheet() == ""
+
+        # Invalid regex shows error border/tooltip and falls back to literal match
+        viewer.filter_text("[ABC", use_regex=True, case_sensitive=True)
+        assert viewer.filter_model.rowCount() == 1
+        assert "#ef4444" in viewer.toolbar._filter_edit.styleSheet()
+        assert "Invalid regex" in viewer.toolbar._filter_edit.toolTip()
+
+        # Clearing resets error styling and restores all rows
+        viewer.filter_text("")
+        assert viewer.filter_model.rowCount() == 2
+        assert viewer.toolbar._filter_edit.styleSheet() == ""

@@ -26,6 +26,8 @@ class LogFilterModel(QSortFilterProxyModel):
         self._allowed_origins: set[str] | None = None
         self._compiled_regex: re.Pattern[str] | None = None
         self._literal_needle: str = ""
+        self._case_sensitive: bool = False
+        self._regex_error: str | None = None
 
     @property
     def allowed_levels(self) -> frozenset[str] | None:
@@ -50,7 +52,24 @@ class LogFilterModel(QSortFilterProxyModel):
         """Return the active text or regex filter string."""
         return self._text_filter
 
-    def set_text_filter(self, text: str, use_regex: bool = True) -> None:
+    @property
+    def use_regex(self) -> bool:
+        """Return whether regex filtering is currently enabled."""
+        return self._use_regex
+
+    @property
+    def case_sensitive(self) -> bool:
+        """Return whether text filtering is case-sensitive."""
+        return self._case_sensitive
+
+    @property
+    def regex_error(self) -> str | None:
+        """Return the regex compilation error in fallback mode, or ``None``."""
+        return self._regex_error
+
+    def set_text_filter(
+        self, text: str, use_regex: bool = True, *, case_sensitive: bool = False
+    ) -> None:
         """
         Update the filter text or regex pattern and invalidate current filter.
 
@@ -60,29 +79,40 @@ class LogFilterModel(QSortFilterProxyModel):
             Text string or regular expression pattern.
         use_regex : bool, default=True
             Whether to treat ``text`` as a regular expression. When ``False``
-            (or when ``text`` is an invalid regex), case-insensitive literal
-            substring matching is used without regex compilation.
+            (or when ``text`` is an invalid regex), literal substring matching
+            is used without regex compilation.
+        case_sensitive : bool, default=False
+            Whether matching is case-sensitive.
         """
-        if self._text_filter == text and self._use_regex == use_regex:
+        if (
+            self._text_filter == text
+            and self._use_regex == use_regex
+            and self._case_sensitive == case_sensitive
+        ):
             return  # No change
 
         self._text_filter: str = text
         self._use_regex: bool = use_regex
+        self._case_sensitive: bool = case_sensitive
 
         if not text:
             self._compiled_regex = None
             self._literal_needle = ""
+            self._regex_error = None
         elif use_regex:
+            flags = 0 if case_sensitive else re.IGNORECASE
             try:
-                self._compiled_regex = re.compile(text, re.IGNORECASE)
+                self._compiled_regex = re.compile(text, flags)
                 self._literal_needle = ""
-            except re.error:
-                # Fallback to literal match if regex is incomplete or invalid
+                self._regex_error = None
+            except re.error as exc:
                 self._compiled_regex = None
-                self._literal_needle = text.casefold()
+                self._literal_needle = text if case_sensitive else text.casefold()
+                self._regex_error = str(exc)
         else:
             self._compiled_regex = None
-            self._literal_needle = text.casefold()
+            self._literal_needle = text if case_sensitive else text.casefold()
+            self._regex_error = None
 
         self.invalidate()
 
@@ -167,6 +197,13 @@ class LogFilterModel(QSortFilterProxyModel):
             )
 
         needle = self._literal_needle
+        if self._case_sensitive:
+            return (
+                needle in entry.message
+                or needle in entry.origin
+                or needle in entry.timestamp
+                or needle in entry.level
+            )
         return (
             needle in entry.message.casefold()
             or needle in entry.origin.casefold()

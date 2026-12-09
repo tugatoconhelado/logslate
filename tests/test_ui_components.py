@@ -25,8 +25,8 @@ class TestLogToolbar:
         toolbar = LogToolbar()
         qtbot.addWidget(toolbar)
 
-        received: list[str] = []
-        toolbar.filter_changed.connect(received.append)
+        received: list[tuple[str, bool, bool]] = []
+        toolbar.filter_changed.connect(lambda t, rx, cs: received.append((t, rx, cs)))
 
         toolbar._filter_edit.setText("r")
         toolbar._filter_edit.setText("re")
@@ -35,22 +35,82 @@ class TestLogToolbar:
         assert toolbar._filter_timer.isActive() is True
 
         qtbot.waitUntil(lambda: len(received) == 1, timeout=1000)
-        assert received == ["redis"]
+        assert received == [("redis", False, False)]
 
     def test_apply_filter_now_cancels_timer_and_emits_immediately(self, qtbot):
         """apply_filter_now stops the debounce timer and emits right away."""
         toolbar = LogToolbar()
         qtbot.addWidget(toolbar)
 
-        received: list[str] = []
-        toolbar.filter_changed.connect(received.append)
+        received: list[tuple[str, bool, bool]] = []
+        toolbar.filter_changed.connect(lambda t, rx, cs: received.append((t, rx, cs)))
 
         toolbar._filter_edit.setText("timeout")
         assert toolbar._filter_timer.isActive() is True
 
         toolbar.apply_filter_now()
         assert toolbar._filter_timer.isActive() is False
-        assert received == ["timeout"]
+        assert received == [("timeout", False, False)]
+
+    def test_regex_and_case_toggles_emit_immediately_and_sync_silently(self, qtbot):
+        """Toggling Aa / .* emits immediately; set_filter syncs without echoing."""
+        toolbar = LogToolbar()
+        qtbot.addWidget(toolbar)
+
+        received: list[tuple[str, bool, bool]] = []
+        toolbar.filter_changed.connect(lambda t, rx, cs: received.append((t, rx, cs)))
+
+        assert toolbar._regex_btn.isChecked() is False
+        assert toolbar._case_btn.isChecked() is False
+
+        toolbar._filter_edit.setText("Error")
+        toolbar._regex_btn.click()
+        assert received == [("Error", True, False)]
+
+        toolbar._case_btn.click()
+        assert received == [("Error", True, False), ("Error", True, True)]
+
+        # Programmatic set_filter updates controls silently and stops debounce timer
+        received.clear()
+        toolbar._filter_edit.setText("pending")
+        assert toolbar._filter_timer.isActive() is True
+        toolbar.set_filter("sync", use_regex=False, case_sensitive=False)
+        assert toolbar._filter_timer.isActive() is False
+        assert toolbar._filter_edit.text() == "sync"
+        assert toolbar._regex_btn.isChecked() is False
+        assert toolbar._case_btn.isChecked() is False
+        assert received == []
+
+    def test_open_and_focus_regex_error_and_esc_shortcut(self, qtbot):
+        """open_and_focus shows/selects text, set_regex_error styles, Esc emits."""
+        toolbar = LogToolbar()
+        qtbot.addWidget(toolbar)
+        toolbar.hide()
+
+        toolbar.set_filter("existing")
+        toolbar.open_and_focus()
+        assert toolbar.isHidden() is False
+        assert toolbar._filter_edit.selectedText() == "existing"
+
+        # Invalid regex feedback applies border style and error tooltip; None clears it
+        default_tip = toolbar._filter_edit.toolTip()
+        toolbar.set_regex_error("unterminated character set")
+        assert "#ef4444" in toolbar._filter_edit.styleSheet()
+        assert "unterminated character set" in toolbar._filter_edit.toolTip()
+
+        toolbar.set_regex_error(None)
+        assert toolbar._filter_edit.styleSheet() == ""
+        assert toolbar._filter_edit.toolTip() == default_tip
+
+        # Esc shortcut is widget-scoped and emits close_requested
+        closed: list[bool] = []
+        toolbar.close_requested.connect(lambda: closed.append(True))
+        assert (
+            toolbar._esc_shortcut.context()
+            == Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        toolbar._esc_shortcut.activated.emit()
+        assert closed == [True]
 
     def test_buttons_and_checkbox_emit_semantic_signals(self, qtbot):
         """User clicks emit semantic signals; programmatic set_auto_scroll does not."""
