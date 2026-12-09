@@ -53,32 +53,41 @@ class TestLogToolbar:
         assert received == [("timeout", False, False)]
 
     def test_regex_and_case_toggles_emit_immediately_and_sync_silently(self, qtbot):
-        """Toggling Aa / .* emits immediately; set_filter syncs without echoing."""
+        """Toggling Aa / .* actions emits immediately; set_filter syncs silently."""
         toolbar = LogToolbar()
         qtbot.addWidget(toolbar)
 
         received: list[tuple[str, bool, bool]] = []
         toolbar.filter_changed.connect(lambda t, rx, cs: received.append((t, rx, cs)))
 
-        assert toolbar._regex_btn.isChecked() is False
-        assert toolbar._case_btn.isChecked() is False
+        assert toolbar._regex_action in toolbar._filter_edit.actions()
+        assert toolbar._case_action in toolbar._filter_edit.actions()
+        assert toolbar._regex_action.isChecked() is False
+        assert toolbar._case_action.isChecked() is False
+        assert not toolbar._regex_action.icon().isNull()
+        assert not toolbar._case_action.icon().isNull()
+
+        off_img = toolbar._regex_action.icon().pixmap(18, 18).toImage()
 
         toolbar._filter_edit.setText("Error")
-        toolbar._regex_btn.click()
+        toolbar._regex_action.trigger()
         assert received == [("Error", True, False)]
+        on_img = toolbar._regex_action.icon().pixmap(18, 18).toImage()
+        assert on_img != off_img
 
-        toolbar._case_btn.click()
+        toolbar._case_action.trigger()
         assert received == [("Error", True, False), ("Error", True, True)]
 
-        # Programmatic set_filter updates controls silently and stops debounce timer
+        # Programmatic set_filter updates actions silently and stops debounce timer
         received.clear()
         toolbar._filter_edit.setText("pending")
         assert toolbar._filter_timer.isActive() is True
         toolbar.set_filter("sync", use_regex=False, case_sensitive=False)
         assert toolbar._filter_timer.isActive() is False
         assert toolbar._filter_edit.text() == "sync"
-        assert toolbar._regex_btn.isChecked() is False
-        assert toolbar._case_btn.isChecked() is False
+        assert toolbar._regex_action.isChecked() is False
+        assert toolbar._case_action.isChecked() is False
+        assert toolbar._regex_action.icon().pixmap(18, 18).toImage() == off_img
         assert received == []
 
     def test_open_and_focus_regex_error_and_esc_shortcut(self, qtbot):
@@ -111,6 +120,30 @@ class TestLogToolbar:
         )
         toolbar._esc_shortcut.activated.emit()
         assert closed == [True]
+
+    def test_toggle_icons_rerender_on_palette_change(self, qtbot):
+        """Inline SVG toggle icons recolor when the widget palette changes."""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QColor, QPalette
+
+        toolbar = LogToolbar()
+        qtbot.addWidget(toolbar)
+
+        pal_a = toolbar.palette()
+        pal_a.setColor(QPalette.ColorRole.PlaceholderText, QColor("#111111"))
+        pal_a.setColor(QPalette.ColorRole.Highlight, QColor("#2563eb"))
+        toolbar.setPalette(pal_a)
+        toolbar.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        img_a = toolbar._case_action.icon().pixmap(18, 18).toImage()
+
+        pal_b = toolbar.palette()
+        pal_b.setColor(QPalette.ColorRole.PlaceholderText, QColor("#eeeeee"))
+        pal_b.setColor(QPalette.ColorRole.Highlight, QColor("#f59e0b"))
+        toolbar.setPalette(pal_b)
+        toolbar.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        img_b = toolbar._case_action.icon().pixmap(18, 18).toImage()
+
+        assert img_a != img_b
 
     def test_buttons_and_checkbox_emit_semantic_signals(self, qtbot):
         """User clicks emit semantic signals; programmatic set_auto_scroll does not."""
